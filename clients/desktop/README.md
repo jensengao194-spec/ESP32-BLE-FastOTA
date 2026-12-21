@@ -41,9 +41,9 @@ The board advertises codec capabilities, base identity and slot capacity. The ho
 
 ## Offline checks
 
-执行 `fastota-cli --check-backend` 可检查系统蓝牙组件是否能加载，全程不扫描或连接设备。Linux 中文界面需要系统有中文字库，例如 Noto Sans CJK。
+执行 `fastota-cli --check-backend` 可检查系统蓝牙组件是否能加载，全程不扫描或连接设备。缺字时界面会加载随包附带的精简字库。若文件名有其他汉字，可安装完整的 Noto Sans CJK。
 
-Run `fastota-cli --check-backend` or `python -m fastota --check-backend` to load the native scanner and client classes. This can identify an incomplete WinRT, BlueZ or CoreBluetooth installation without accessing the radio. An adapter, OS permissions, device discovery and a live transfer still need separate checks. Linux desktops need a font with Chinese glyphs such as Noto Sans CJK for the Chinese interface.
+Run `fastota-cli --check-backend` or `python -m fastota --check-backend` to load the native scanner and client classes. This can identify an incomplete WinRT, BlueZ or CoreBluetooth installation without accessing the radio. An adapter, OS permissions, device discovery and a live transfer still need separate checks. A full system font such as Noto Sans CJK helps display arbitrary file names.
 
 
 The CLI simulator and unit suite need only the Python standard library. Normal simulation works without Bleak. Only the explicit `--check-backend` diagnostic also loads the native backend during packaging. The synthetic image is for testing the file format and cannot boot. To exercise an existing sidecar, supply its matching running application and target, both for the demo product.
@@ -70,3 +70,25 @@ python -m PyInstaller --noconfirm FastOTA.spec
 Run the packaged CLI with `--simulate --yes` and the GUI with `--smoke-test` before testing live hardware. The spec does not provision a distribution signing identity or notarization.
 
 The GUI loads Qt, PySide6 Essentials and Shiboken6 as shared libraries under LGPLv3. The build includes [notices and license texts](licenses/NOTICE.txt) and dependency metadata. Preserve the notices, permit library replacement and debugging of modifications, and provide the corresponding sources for the exact libraries shipped along with applicable third-party notices when redistributing binaries. Archive the matching Qt and Qt for Python sources with the release. The CLI omits Qt.
+
+## Fallback typeface and rendering checks
+
+The GUI first asks the operating system to shape both English and Simplified
+Chinese text. When glyphs are unavailable, it loads two small, renamed static
+subsets of [Noto Sans SC](https://github.com/google/fonts/tree/a85815a42757630ce188fdad368c2dfc444d4773/ofl/notosanssc).
+These cover the interface text. Unusual file names and device names may still
+need system fonts. The subsets retain the [SIL Open Font License](licenses/OFL-NotoSansSC.txt).
+The CLI and C3 firmware do not use these fonts.
+
+To rebuild after changing UI strings, use a separate Python environment with
+`fonttools==4.69.1`. Download the upstream `NotoSansSC[wght].ttf` from the
+pinned revision and run the following command from the repository root.
+The tool verifies the upstream SHA-256 before creating either subset.
+
+```sh
+python tools/subset_desktop_font.py '/path/to/NotoSansSC[wght].ttf'
+```
+
+For a local packaging check run the GUI with `--smoke-test --fallback-font --zh`.
+The test checks actual laid-out glyphs and runs an offline update. To save the
+initial view, add `--snapshot /path/to/new.png` using an unused file name.

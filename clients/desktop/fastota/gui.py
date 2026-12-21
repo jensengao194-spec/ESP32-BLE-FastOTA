@@ -1,12 +1,21 @@
 """Qt front end. The GUI thread never owns a Bluetooth object."""
 
 import asyncio
+import os
 import sys
 import threading
 from pathlib import Path
 
 from PySide6.QtCore import QLocale, QPoint, Qt, QThread, Signal
-from PySide6.QtGui import QColor, QIcon, QPainter, QPen, QPixmap
+from PySide6.QtGui import (
+    QColor,
+    QFontDatabase,
+    QIcon,
+    QPainter,
+    QPen,
+    QPixmap,
+    QTextLayout,
+)
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
@@ -444,11 +453,48 @@ class Window(QWidget):
             )
 
 
+FONT_DIR = Path(__file__).resolve().parent / "fonts"
+TEXT_CHECK = "FastOTA 0123456789 简体中文 选择文件 蓝牙固件升级确认"
+
+
+def can_render(font):
+    # Test the actual shaped runs. A valid PNG may contain only missing-glyph boxes.
+    layout = QTextLayout(TEXT_CHECK, font)
+    layout.beginLayout()
+    line = layout.createLine()
+    if line.isValid():
+        line.setLineWidth(10000)
+    layout.endLayout()
+    glyphs = [g for run in layout.glyphRuns() for g in run.glyphIndexes()]
+    return bool(glyphs) and all(glyphs)
+
+
+def configure_text(app, force=False):
+    font = app.font()
+    if not force and can_render(font):
+        return True
+    families = []
+    for filename in ("FastOTAInterface-Regular.ttf", "FastOTAInterface-Bold.ttf"):
+        handle = QFontDatabase.addApplicationFont(str(FONT_DIR / filename))
+        if handle >= 0:
+            families.extend(QFontDatabase.applicationFontFamilies(handle))
+    if "FastOTA Interface" not in families:
+        return False
+    font.setFamilies(["FastOTA Interface", *font.families()])
+    app.setFont(font)
+    return can_render(app.font())
+
+
 def main():
+    if sys.platform == "win32" and os.getenv("QT_QPA_PLATFORM") == "offscreen":
+        os.environ.setdefault("QT_QPA_FONTDIR", str(FONT_DIR))
     app = QApplication(sys.argv)
+    smoke = "--smoke-test" in sys.argv
+    ready = configure_text(app, force=smoke and "--fallback-font" in sys.argv)
+    if smoke and not ready:
+        return 3
     app.setStyle("Fusion")
     app.setStyleSheet(STYLE)
-    smoke = "--smoke-test" in sys.argv
     window = Window(
         smoke or "--simulate" in sys.argv,
         "--en" in sys.argv
@@ -456,6 +502,8 @@ def main():
     )
     window.show()
     if smoke:
+        if not all(can_render(widget.font()) for widget in (window.start, window.bin, window.phase)):
+            return 3
         if "--check-backend" in sys.argv:
             check_backend()
         if "--snapshot" in sys.argv:

@@ -13,6 +13,7 @@ for gui in (False, True):
     data = [item for package in packages for item in copy_metadata(package, recursive=True)]
     if gui:
         data.append((str(root / 'licenses'), 'licenses'))
+        data.append((str(root / 'fastota' / 'fonts'), 'fastota/fonts'))
     a = Analysis([str(root / entry)], pathex=[str(root)], datas=data,
                  excludes=[] if gui else ['PySide6'])
     pyz = PYZ(a.pure)

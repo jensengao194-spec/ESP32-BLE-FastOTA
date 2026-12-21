@@ -36,10 +36,19 @@ def package(output):
         for cmd in ([cli, "--check-backend"],
                     [cli, "--simulate", "--yes", "--mode", "full"],
                     [cli, "--simulate", "--yes", "--mode", "raw", "--reboot"],
+                    [gui, "--smoke-test", "--fallback-font", "--zh"],
                     [gui, "--smoke-test", "--check-backend", "--en", "--snapshot", work / f"{base}-en.png"],
                     [gui, "--smoke-test", "--check-backend", "--zh", "--snapshot", work / f"{base}-zh.png"]):
             subprocess.run(cmd, env=env, cwd=work, timeout=90, check=True)
-        for language in ("en", "zh"):
+        captures = ["en", "zh"]
+        if os.environ.get("FASTOTA_TEST_NATIVE_GUI") == "1":
+            native = dict(os.environ, QT_QPA_PLATFORM="windows" if ext else "xcb")
+            cmd = [gui, "--smoke-test", "--zh", "--snapshot", work / f"{base}-native.png"]
+            if not ext:
+                cmd[:0] = ["xvfb-run", "-a"]
+            subprocess.run(cmd, env=native, cwd=work, timeout=90, check=True)
+            captures.append("native")
+        for language in captures:
             capture = work / f"{base}-{language}.png"
             if not capture.is_file() or not capture.read_bytes().startswith(b"\x89PNG\r\n\x1a\n"):
                 raise RuntimeError(f"Missing or invalid GUI screenshot: {capture}")
