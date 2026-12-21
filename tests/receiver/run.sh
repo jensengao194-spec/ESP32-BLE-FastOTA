@@ -1,0 +1,28 @@
+#!/bin/sh
+# Native ASan and UBSan. Production GATT state machine, mocked IDF and flash.
+set -eu
+here=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
+fw="$here/../../firmware/components/fastota"
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/fastota-tests.XXXXXX")
+trap 'rm -rf "$tmp"' EXIT
+libs=
+flash_flag=
+if [ "${TEST_SUSPEND:-0}" = 1 ]; then flash_flag=-DCONFIG_SPI_FLASH_AUTO_SUSPEND; fi
+if [ "$(uname -s)" != Darwin ]; then libs=-lcrypto; fi
+"${CC:-cc}" -std=c11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-omit-frame-pointer \
+    -DCONFIG_BT_NIMBLE_ATT_PREFERRED_MTU="${TEST_MTU:-247}" \
+    -DFASTOTA_HOST_TEST $flash_flag -DCONFIG_FASTOTA_XZ -DXZ_DEC_PREALLOC -I"$here" -I"$fw/include" \
+    "$fw/fastota.c" "$fw/xz/xz_dec_lzma2.c" "$fw/xz/xz_dec_stream.c" "$fw/xz/xz_crc32.c" \
+    "$here/test_ota.c" $libs -lz -o "$tmp/test_ota"
+"$tmp/test_ota" 0 240 "${1:-}"
+"$tmp/test_ota" 1 16 "${1:-}"
+"$tmp/test_ota" 0 1
+"$tmp/test_ota" 1 113
+for mode in TEST_ZL01 TEST_DP01; do
+    env "$mode=1" "$tmp/test_ota" 0 240 "${1:-}"
+    env "$mode=1" "$tmp/test_ota" 1 16 "${1:-}"
+    env "$mode=1" "$tmp/test_ota" 1 113
+    env "$mode=1" "$tmp/test_ota" 0 1
+done
+TEST_FT01=1 "$tmp/test_ota" 1 113
+python3 "$here/vectors.py" "$tmp/test_ota" "$tmp" "${1:-}"

@@ -1,0 +1,28 @@
+FastOTA MIT Non-Commercial License (MIT-NC)
+SPDX-License-Identifier: LicenseRef-MIT-NC
+
+Copyright (c) 2026 jensengao194-spec and FastOTA contributors
+
+Permission is granted, free of charge, to anyone obtaining a copy of this
+software and its documentation (the "Software") to use, reproduce, modify,
+merge, publish, distribute and sublicense the Software for non-commercial
+purposes, subject to all of the following conditions.
+
+1. A use is non-commercial if it is not primarily intended for or directed
+   toward commercial advantage or monetary compensation.
+2. All copies or substantial portions of the Software must retain the
+   copyright notice and this license, including the non-commercial condition.
+3. This license does not authorize selling the Software, incorporating it
+   into a commercial product or paid service, or any other commercial use.
+   A separate permission from the applicable rights holders is required for
+   such uses.
+4. Independently licensed third-party materials remain governed by their
+   own licenses. This license does not restrict rights granted directly by
+   those licenses, including rights to modify and replace shared libraries.
+
+The Software is provided "as is". To the fullest extent permitted by law,
+the authors and copyright holders disclaim all warranties, express or
+implied, including merchantability, fitness for a particular purpose and
+non-infringement. They are not liable for damages or other claims arising
+from the use, inability to use, distribution or other dealings in the
+Software, under contract, tort or any other legal theory.

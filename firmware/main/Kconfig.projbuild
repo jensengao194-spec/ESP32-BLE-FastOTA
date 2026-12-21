@@ -1,0 +1,9 @@
+menu "FastOTA demo"
+config FASTOTA_BUTTON
+    int "Active-low maintenance/confirmation button GPIO"
+    range 0 21
+    default 9
+    help
+        Use a real momentary button, not a floating pin. Do not hold the
+        C3 BOOT strap during reset. The demo waits for release before reboot.
+endmenu

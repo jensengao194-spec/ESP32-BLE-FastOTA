@@ -1,0 +1,96 @@
+#!/usr/bin/env python3
+"""Build one FastOTA firmware profile with the ESP-IDF environment activated."""
+import argparse
+import re
+import shutil
+import subprocess
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def merged_defaults(paths):
+    # Merge by key. Do not rely on version-dependent precedence between
+    # sdkconfig.defaults files, or on an existing user's sdkconfig.
+    values = {}
+    for path in paths:
+        for line in path.read_text().splitlines():
+            if re.match(r"^CONFIG_[A-Za-z0-9_]+=", line):
+                values[line.partition("=")[0]] = line
+    return "\n".join(values.values()) + "\n"
+
+
+def build(profile, root, xmc_d=False):
+    app_only = profile == "application"
+    project = ROOT / ("examples/application" if app_only else "firmware")
+    name = {"fbl": "fastota_fbl", "application": "fastota_app"}.get(profile, "fastota_demo")
+    output = root / profile
+    output.mkdir(parents=True, exist_ok=True)
+    sources = [project / "sdkconfig.defaults"]
+    if profile in ("minimal", "fbl"):
+        sources.append(project / ("sdkconfig." + profile))
+    if xmc_d:
+        if profile not in ("embedded", "fbl"):
+            raise ValueError("XMC-D timing is only for the embedded or fbl receiver")
+        sources.append(project / "sdkconfig.xmc-d")
+    defaults = output / "profile.defaults"
+    defaults.write_text(merged_defaults(sources))
+    config = output / "profile.sdkconfig"
+    # These files belong exclusively to this script. Preserve the project's
+    # own sdkconfig and use isolated build directories for each variant.
+    config.unlink(missing_ok=True)
+    args = ["idf.py", "-B", str(output), "-D", f"SDKCONFIG={config}",
+            "-D", f"SDKCONFIG_DEFAULTS={defaults}", "-D", "IDF_TARGET=esp32c3"]
+    if profile == "fbl":
+        args += ["-D", "FASTOTA_BUILD_FBL=ON"]
+    subprocess.run([*args, "build"], cwd=project, check=True)
+    options = set(config.read_text().splitlines())
+    required = {"CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y"}
+    if profile in ("fbl", "application"):
+        required |= {"CONFIG_BOOTLOADER_APP_TEST=y", "CONFIG_BOOTLOADER_NUM_PIN_APP_TEST=3"}
+    if profile in ("fbl", "embedded"):
+        required |= {"CONFIG_FASTOTA_REVERSE=y", "CONFIG_FASTOTA_XZ=y", "CONFIG_BT_CTRL_CE_LENGTH_TYPE_CE=y"}
+    if profile == "fbl":
+        required |= {"CONFIG_FASTOTA_DEDICATED=y", 'CONFIG_FASTOTA_TARGET_PROJECT="fastota_app"'}
+    if xmc_d:
+        required |= {"CONFIG_SPI_FLASH_AUTO_SUSPEND=y", "CONFIG_SPI_FLASH_SUSPEND_TSUS_VAL_US=50",
+                     "CONFIG_BT_NIMBLE_ATT_PREFERRED_MTU=498"}
+    elif "CONFIG_SPI_FLASH_AUTO_SUSPEND=y" in options:
+        raise RuntimeError("Generic profile must support devices without flash suspend")
+    if "CONFIG_SPI_FLASH_FORCE_ENABLE_XMC_C_SUSPEND=y" in options:
+        raise RuntimeError("Unsupported XMC-C forced suspend")
+    if required - options:
+        raise RuntimeError("Incomplete profile: " + ", ".join(sorted(required - options)))
+    if profile == "minimal" and {"CONFIG_FASTOTA_REVERSE=y", "CONFIG_FASTOTA_XZ=y"} & options:
+        raise RuntimeError("Minimal build includes optional extensions")
+    image = output / (name + ".bin")
+    size = image.stat().st_size
+    maximum = {"fbl": 0x60000, "application": 0x1C0000}.get(profile, 0x1F0000)
+    if size > maximum:
+        raise RuntimeError(f"{image.name} exceeds {maximum} bytes")
+    print(f"{profile}  {image}  {size:,} bytes", flush=True)
+    return image
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("profile", choices=("embedded", "minimal", "fbl", "application", "all"))
+    parser.add_argument("--build-root", type=Path, default=ROOT / "build")
+    parser.add_argument("--xmc-d", action="store_true",
+                        help="opt in to auto-suspend for a qualified 46 40 16 C3 and compatible bootloader")
+    args = parser.parse_args()
+    if args.xmc_d and args.profile not in ("embedded", "fbl"):
+        parser.error("--xmc-d requires the embedded or fbl profile")
+    if args.xmc_d:
+        args.build_root = args.build_root / "xmc-d"
+        print("XMC-D only. Check the flash and bootloader before installing.", flush=True)
+    if not shutil.which("idf.py"):
+        parser.error("Activate the ESP-IDF environment first.")
+    variants = ("embedded", "minimal", "fbl", "application") if args.profile == "all" else (args.profile,)
+    for variant in variants:
+        build(variant, args.build_root.resolve(), args.xmc_d)
+    if args.profile == "all":
+        tables = [(args.build_root / p / "partition_table/partition-table.bin").read_bytes()
+                  for p in ("fbl", "application")]
+        if tables[0] != tables[1]:
+            raise SystemExit("Loader and application partition tables differ")

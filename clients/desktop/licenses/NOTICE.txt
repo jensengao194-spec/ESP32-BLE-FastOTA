@@ -1,0 +1,13 @@
+FastOTA desktop GUI uses unmodified, dynamically loaded Qt 6, PySide6 and
+Shiboken6 libraries from The Qt Company Ltd. and contributors under LGPLv3.
+See lgpl-3.0.txt and gpl-3.0.txt. FastOTA does not restrict replacement of
+these libraries or reverse engineering for debugging modifications to them.
+Library versions are in the bundled .dist-info metadata. Replace the shared
+libraries in _internal (macOS app: Contents/Frameworks) with compatible builds
+or rebuild the application from clients/desktop/FastOTA.spec. Re-sign a
+modified macOS app locally as needed.
+
+Qt sources: https://download.qt.io/archive/qt/
+Qt for Python sources: https://download.qt.io/official_releases/QtForPython/
+Qt for Python repository: https://code.qt.io/cgit/pyside/pyside-setup.git/
+Additional dependency notices are in the included distribution metadata.

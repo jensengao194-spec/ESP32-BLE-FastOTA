@@ -1,0 +1,3 @@
+to_slot,workload,offset,target_bytes,encoding,wire_bytes,begin_ready_s,receive_ready_s,trial_boot,usb_target,usb_loader
+B,tables,0x1d0000,1835008,XZ01,156392,4.966,4.924,VALID,match,match
+A,application,0x10000,122032,XZ01,63708,1.098,1.024,VALID,match,match

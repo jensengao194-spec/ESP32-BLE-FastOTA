@@ -1,0 +1,872 @@
+#include "fastota.h"
+#include "ota_fixture.h"
+#include <stdio.h>
+#include <zlib.h>
+
+/* Drive the registered service through its GATT and GAP callbacks, not private
+ * state. Flash/PSA and the application task remain separate from those calls. */
+enum { SIZE = 0x1f0000, CONN = 7, STATUS_HANDLE = 52, CONTROL = 0, DATA, STATUS };
+static esp_partition_t slots[] = {
+    {ESP_PARTITION_TYPE_APP, ESP_PARTITION_SUBTYPE_APP_OTA_0, 0x10000, SIZE, 4096, false},
+    {ESP_PARTITION_TYPE_APP, ESP_PARTITION_SUBTYPE_APP_OTA_1, 0x200000, SIZE, 4096, false}
+};
+static esp_partition_t otadata = {ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_DATA_OTA, 0x3f0000, 0x2000, 4096, false};
+static uint8_t image[SIZE], flash[SIZE], digest[32], notice[20];
+static int64_t clock_us;
+size_t test_hash_bytes;
+static unsigned running, boot, used, begins, writes, aborts, ends, selections, restarts, notifications;
+static unsigned programmed, erased;
+static bool mapped, sparse, open_handle, in_callback, busy, no_buffer;
+static enum {
+    OK, BAD_BEGIN, BAD_WRITE, CORRUPT_WRITE, BAD_READ, BAD_END, BAD_LENGTH, BAD_BOOT, BAD_READBACK,
+    BAD_MAP, BAD_RESUME, BAD_OFFSET, BAD_ERASE, DROP_ERASE, CORRUPT_OFFSET,
+    DROP_BEGIN, DROP_WRITE, DROP_READ, DROP_END, RECONNECT_WRITE
+} fault;
+static const struct ble_gatt_chr_def *chars;
+static GapCallback gap;
+static void (*host_step)(struct ble_npl_event *);
+struct HostConfig ble_hs_cfg;
+
+static uint32_t u32(const uint8_t *p) {
+    uint32_t value;
+    memcpy(&value, p, sizeof value);
+    return value; /* little-endian host */
+}
+static void sha(const uint8_t *bytes, unsigned n, uint8_t *out) {
+    psa_hash_operation_t h = PSA_HASH_OPERATION_INIT;
+    size_t len;
+    assert(!psa_hash_setup(&h, PSA_ALG_SHA_256));
+    assert(!psa_hash_update(&h, bytes, n));
+    assert(!psa_hash_finish(&h, out, 32, &len) && len == 32);
+    psa_hash_abort(&h);
+}
+static void check_uuid(const ble_uuid_t *uuid, unsigned id) {
+    uint8_t expected[] = {0x5d, 0xb4, 0x32, 0x76, 0x52, 0x6c, 0xf4, 0xb1,
+                          0x46, 0x4d, 0xdc, 0x29, id, 0x00, 0xb1, 0xfb};
+    assert(uuid && uuid->bits == 128 && !memcmp(((const ble_uuid128_t *)uuid)->value, expected, 16));
+}
+int ble_gatts_add_svcs(const struct ble_gatt_svc_def *svc) {
+    assert(svc[0].type == BLE_GATT_SVC_TYPE_PRIMARY && !svc[1].uuid);
+    check_uuid(svc[0].uuid, 1);
+    chars = svc[0].characteristics;
+    for (unsigned i = 0; i < 3; ++i)
+        check_uuid(chars[i].uuid, i + 2);
+    assert(chars[CONTROL].flags == BLE_GATT_CHR_F_WRITE && chars[DATA].flags == (BLE_GATT_CHR_F_WRITE_NO_RSP | BLE_GATT_CHR_F_WRITE));
+    assert(chars[STATUS].flags == (BLE_GATT_CHR_F_READ | BLE_GATT_CHR_F_NOTIFY));
+    check_uuid(chars[3].uuid, 5);
+    check_uuid(chars[4].uuid, 6);
+    check_uuid(chars[5].uuid, 9);
+    check_uuid(chars[6].uuid, 10);
+    check_uuid(chars[7].uuid, 11);
+#ifdef CONFIG_FASTOTA_XZ
+    check_uuid(chars[8].uuid, 14);
+    assert(!chars[9].uuid);
+#else
+    assert(!chars[8].uuid);
+#endif
+    assert(chars[3].flags == BLE_GATT_CHR_F_READ);
+    *chars[STATUS].val_handle = STATUS_HANDLE;
+    return 0;
+}
+int ble_gap_adv_set_fields(const struct ble_hs_adv_fields *a) {
+    assert(a->num_uuids128 == 1 && a->uuids128_is_complete);
+    check_uuid(&a->uuids128->u, 1);
+    return 0;
+}
+int ble_gap_adv_rsp_set_fields(const struct ble_hs_adv_fields *a) {
+    assert(a->name_is_complete && a->name_len == sizeof EXPECT_NAME - 1 &&
+           !memcmp(a->name, EXPECT_NAME, sizeof EXPECT_NAME - 1));
+    return 0;
+}
+static unsigned terminations;
+int ble_gap_terminate(uint16_t handle, uint8_t reason) {
+    assert(handle == CONN && reason == BLE_ERR_REM_USER_CONN_TERM && boot != running);
+    ++terminations;
+    return 0;
+}
+int ble_gap_adv_start(uint8_t type, void *peer, int dur, const struct ble_gap_adv_params *p,
+                      GapCallback cb, void *arg) {
+    assert(!type && !peer && dur == BLE_HS_FOREVER && p->conn_mode == BLE_GAP_CONN_MODE_UND && !arg);
+    assert(p->itvl_min == 32 && p->itvl_max == 32);
+    gap = cb;
+    return 0;
+}
+int ble_npl_callout_init(struct ble_npl_callout *t, void *q, void (*fn)(struct ble_npl_event *), void *arg) {
+    assert(!q && !arg);
+    host_step = t->run = fn;
+    return 0;
+}
+int ble_gap_set_data_len(uint16_t c, uint16_t octets, uint16_t time) {
+    assert(c == CONN && octets == 251 && time == 2120);
+    return -1; /* Unsupported link optimizations must not stop the service. */
+}
+int ble_gap_set_prefered_le_phy(uint16_t c, uint8_t tx, uint8_t rx, uint16_t opt) {
+    assert(c == CONN && tx == 2 && rx == 2 && !opt);
+    return -1;
+}
+int ble_gap_update_params(uint16_t c, const struct ble_gap_upd_params *p) {
+    assert(c == CONN && p->itvl_min == 12 && p->itvl_max == 12 && p->supervision_timeout == 400);
+    return -1;
+}
+struct os_mbuf *ble_hs_mbuf_from_flat(const void *p, size_t n) {
+    static struct os_mbuf om;
+    if (no_buffer)
+        return NULL;
+    om.len = 0;
+    os_mbuf_append(&om, p, n);
+    return &om;
+}
+int ble_gatts_notify_custom(uint16_t c, uint16_t attr, struct os_mbuf *om) {
+    assert(c == CONN && attr == STATUS_HANDLE && om->len == sizeof notice);
+    if (busy)
+        return -1;
+    ++notifications;
+    memcpy(notice, om->data, sizeof notice);
+    return 0;
+}
+static void event(struct ble_gap_event ev) {
+    in_callback = true;
+    assert(!gap(&ev, NULL));
+    in_callback = false;
+}
+static void disconnect(void) {
+    event((struct ble_gap_event){.type = BLE_GAP_EVENT_DISCONNECT, .disconnect.conn.conn_handle = CONN});
+}
+static void subscribe(bool enable) {
+    event((struct ble_gap_event){.type = BLE_GAP_EVENT_SUBSCRIBE, .subscribe = {CONN, STATUS_HANDLE, enable}});
+}
+static void mtu(unsigned value) {
+    event((struct ble_gap_event){.type = BLE_GAP_EVENT_MTU, .mtu = {CONN, BLE_L2CAP_CID_ATT, value}});
+}
+static void connect_peer(void) {
+    event((struct ble_gap_event){.type = BLE_GAP_EVENT_CONNECT, .connect.conn_handle = CONN});
+    subscribe(true);
+    mtu(247);
+}
+
+int64_t esp_timer_get_time(void) { return clock_us; }
+void esp_restart(void) {
+    assert(!in_callback && boot != running);
+    ++restarts;
+}
+const esp_partition_t *esp_ota_get_running_partition(void) { return &slots[running]; }
+const esp_partition_t *esp_ota_get_boot_partition(void) { return &slots[boot]; }
+const esp_partition_t *esp_ota_get_next_update_partition(const esp_partition_t *p) {
+    assert(p == &slots[running]);
+    return &slots[1 - running];
+}
+const esp_partition_t *esp_partition_find_first(int type, int subtype, const char *label) {
+    assert(type == ESP_PARTITION_TYPE_DATA && subtype == ESP_PARTITION_SUBTYPE_DATA_OTA && !label);
+    return &otadata;
+}
+int esp_ota_begin(const esp_partition_t *p, size_t size, esp_ota_handle_t *h) {
+    assert(!in_callback && !open_handle && p == &slots[1 - running] && size == OTA_WITH_SEQUENTIAL_WRITES);
+    if (fault == BAD_BEGIN)
+        return ESP_ERR_NO_MEM;
+    *h = ++begins;
+    used = 0;
+    sparse = false;
+    open_handle = true;
+    if (fault == DROP_BEGIN)
+        disconnect();
+    return 0;
+}
+int esp_ota_write(esp_ota_handle_t h, const void *p, size_t n) {
+    assert(!in_callback && open_handle && !sparse && h == begins && n && n <= 65536 && used + n <= SIZE);
+    if (fault == BAD_WRITE)
+        return ESP_FAIL;
+    if (fault == DROP_WRITE || fault == RECONNECT_WRITE)
+        disconnect();
+    if (fault == RECONNECT_WRITE)
+        connect_peer();
+    ++writes;
+    memcpy(flash + used, p, n);
+    if (fault == CORRUPT_WRITE) flash[used] ^= 1;
+    used += n;
+    return 0;
+}
+int esp_ota_resume(const esp_partition_t *p, size_t erase, size_t off, esp_ota_handle_t *h) {
+    assert(!in_callback && !open_handle && p == &slots[1 - running] && !erase && !p->encrypted);
+    assert(off && !(off % 4096) && off == used);
+    if (fault == BAD_RESUME)
+        return ESP_ERR_NO_MEM;
+    *h = ++begins;
+    open_handle = sparse = true;
+    return ESP_OK;
+}
+int esp_partition_erase_range(const esp_partition_t *p, size_t off, size_t n) {
+    assert(!in_callback && open_handle && sparse && p == &slots[1 - running]);
+    assert(!(off % 4096) && !(n % 4096) && n && off + n <= SIZE);
+    if (fault == BAD_ERASE)
+        return ESP_FAIL;
+    if (fault == DROP_ERASE)
+        disconnect();
+    memset(flash + off, 0xff, n);
+    erased += n;
+    return ESP_OK;
+}
+int esp_ota_write_with_offset(esp_ota_handle_t h, const void *p, size_t n, uint32_t off) {
+    assert(!in_callback && open_handle && sparse && h == begins && n && off + n <= SIZE);
+    if (fault == BAD_OFFSET)
+        return ESP_FAIL;
+    for (unsigned i = 0; i < n; ++i)
+        assert(flash[off + i] == 0xff);
+    memcpy(flash + off, p, n);
+    if (fault == CORRUPT_OFFSET)
+        flash[off] ^= 1;
+    if (used < off + n)
+        used = off + n;
+    ++writes;
+    programmed += n;
+    return ESP_OK;
+}
+int esp_ota_abort(esp_ota_handle_t h) {
+    assert(!in_callback && open_handle && h == begins);
+    open_handle = false;
+    ++aborts;
+    return 0;
+}
+int esp_ota_end(esp_ota_handle_t h) {
+    assert(!in_callback && open_handle && h == begins);
+    ++ends;
+    open_handle = false;
+    if (fault == DROP_END)
+        disconnect();
+    return fault == BAD_END ? ESP_ERR_OTA_VALIDATE_FAILED : ESP_OK;
+}
+int esp_partition_get_sha256(const esp_partition_t *p, uint8_t *out) {
+    assert(p == &slots[running]);
+    memset(out, 0xab, 32);
+    return ESP_OK;
+}
+int esp_partition_mmap(const esp_partition_t *p, size_t off, size_t size, int kind, const void **ptr,
+                       esp_partition_mmap_handle_t *map) {
+    assert(!in_callback && !mapped && p == &slots[1 - running] && !off && size == SIZE && !kind);
+    if (fault == BAD_MAP)
+        return ESP_ERR_NO_MEM;
+    *ptr = flash;
+    *map = 1234;
+    mapped = true;
+    return ESP_OK;
+}
+void esp_partition_munmap(esp_partition_mmap_handle_t map) {
+    assert(mapped && !in_callback && map == 1234);
+    mapped = false;
+}
+int esp_partition_read(const esp_partition_t *p, size_t off, void *data, size_t n) {
+    if (p == &slots[running]) {
+        assert(!in_callback && off + n <= SIZE);
+        memset(data, 0x5a, n);
+        return ESP_OK;
+    }
+    assert(!in_callback && p == &slots[1 - running] && off + n <= SIZE);
+    // Offset mode may inspect an old sector before programming. A full
+    // read of an identical sector advances the simulated image extent.
+    if (sparse && off <= used && used < off + n && !memcmp(flash + off, image + off, n))
+        used = off + n;
+    if (fault == DROP_READ)
+        disconnect();
+    if (fault == BAD_READ)
+        return ESP_FAIL;
+    memcpy(data, flash + off, n);
+    return 0;
+}
+int esp_image_get_metadata(const esp_partition_pos_t *pos, esp_image_metadata_t *meta) {
+    if (pos->offset == slots[running].address) {
+        meta->image_len = SIZE;
+        return ESP_OK;
+    }
+    assert(pos->offset == slots[1 - running].address && pos->size == SIZE);
+    meta->image_len = used - (fault == BAD_LENGTH);
+    return ESP_OK;
+}
+int esp_ota_set_boot_partition(const esp_partition_t *p) {
+    assert(!in_callback && !open_handle && p == &slots[1 - running]);
+    ++selections;
+    if (fault == BAD_BOOT)
+        return ESP_FAIL;
+    if (fault != BAD_READBACK)
+        boot = 1 - running;
+    return ESP_OK;
+}
+
+static int access_chr(unsigned ch, unsigned conn, struct os_mbuf *om) {
+    struct ble_gatt_access_ctxt ctx = {
+        .op = ch >= STATUS ? BLE_GATT_ACCESS_OP_READ_CHR : BLE_GATT_ACCESS_OP_WRITE_CHR, .om = om};
+    in_callback = true;
+    int rc = chars[ch].access_cb(conn, STATUS_HANDLE + ch - STATUS, &ctx, chars[ch].arg);
+    in_callback = false;
+    return rc;
+}
+static bool fast_vector;
+static uint32_t check_status(unsigned state, unsigned error) {
+    struct os_mbuf om = {0};
+    assert(!access_chr(STATUS, CONN, &om) && om.len == 20);
+    const uint8_t *b = om.data;
+    if (b[1] != state || b[2] != error)
+        fprintf(stderr, "expected state %u/%u, got %u/%u\n", state, error, b[1], b[2]);
+    unsigned window = fast_vector || (state == FASTOTA_ERROR && getenv("TEST_FT01")) ? 64 : 32;
+    assert(b[0] == 1 && b[1] == state && b[2] == error && b[3] == window);
+    assert(u32(b + 4) <= u32(b + 8) && u32(b + 12) == SIZE && b[18] == running && b[19] == EXPECT_BOARD);
+    return u32(b + 4);
+}
+static int command(uint8_t id) {
+    struct os_mbuf om = {.len = 1, .data = {id}};
+    return access_chr(CONTROL, CONN, &om);
+}
+static int first_header(uint32_t size) {
+    struct os_mbuf om = {.len = 20, .data = {1}};
+    memcpy(om.data + 1, &size, 4);
+    memcpy(om.data + 5, digest, 15);
+    return access_chr(CONTROL, CONN, &om);
+}
+static void headers(unsigned size) {
+    sha(image, size, digest);
+    assert(!first_header(size));
+    check_status(FASTOTA_HEADER, 0);
+    struct os_mbuf second = {.len = 18, .data = {2}};
+    memcpy(second.data + 1, digest + 15, 17);
+    assert(!access_chr(CONTROL, CONN, &second));
+    check_status(FASTOTA_CONFIRM, 0);
+}
+static void approve(void) {
+    uint8_t b[20], shown[32];
+    fastota_snapshot(b, shown);
+    assert(b[1] == FASTOTA_CONFIRM && !memcmp(shown, digest, 32));
+    shown[31] ^= 1;
+    assert(!fastota_approve(shown));
+    assert(fastota_approve(digest) && !fastota_approve(digest));
+    check_status(FASTOTA_PREPARE, 0);
+}
+static void begin(unsigned size) {
+    headers(size);
+    approve();
+    fastota_poll();
+    check_status(FASTOTA_RECEIVE, 0);
+}
+static int packet(uint32_t offset, const uint8_t *bytes, unsigned n) {
+    struct os_mbuf om = {.len = n + 4};
+    assert(n <= sizeof om.data - 4);
+    memcpy(om.data, &offset, 4);
+    memcpy(om.data + 4, bytes, n);
+    return access_chr(DATA, CONN, &om);
+}
+static void expect_failure(int error) {
+    fastota_poll();
+    check_status(FASTOTA_ERROR, error);
+    assert(!mapped && !open_handle && boot == running && !restarts && begins == aborts + ends);
+    fault = OK;
+    disconnect();
+    connect_peer(); /* immediately reuse the same numeric GAP handle */
+    check_status(FASTOTA_IDLE, 0);
+}
+static void write_small(void) {
+    begin(480);
+    assert(!packet(0, image, 240));
+    assert(!packet(240, image + 240, 240));
+    assert(!check_status(FASTOTA_RECEIVE, 0)); /* no RAM credit */
+    fastota_poll();
+    assert(check_status(FASTOTA_RECEIVE, 0) == 480);
+}
+
+static void failures(void) {
+    uint8_t b[20], shown[32];
+    subscribe(false);
+    assert(first_header(480));
+    subscribe(true);
+    assert(first_header(0));
+    expect_failure(2);
+    assert(first_header(SIZE + 1));
+    expect_failure(2);
+    assert(command(2));
+    expect_failure(1);
+    assert(command(5));
+    expect_failure(1);
+    assert(!first_header(480));
+    assert(command(2)); /* truncated second header */
+    expect_failure(2);
+    assert(!first_header(480));
+    clock_us += 15000000;
+    expect_failure(3);
+    headers(480);
+    assert(!fastota_approve(digest)); /* GATT read did not authorize a snapshot */
+    assert(packet(0, image, 120));
+    expect_failure(1);
+    headers(480);
+    fastota_snapshot(b, shown);
+    clock_us += 120000000;
+    assert(!fastota_approve(shown));
+    expect_failure(3);
+    headers(480);
+    fastota_snapshot(b, shown);
+    disconnect();
+    connect_peer();
+    headers(480); /* same image and handle, different connection */
+    assert(!fastota_approve(shown));
+    assert(!command(4));
+    expect_failure(3);
+    headers(480);
+    approve();
+    fastota_cancel();
+    expect_failure(3);
+    assert(!begins && !writes);
+
+    headers(480);
+    approve();
+    fault = BAD_BEGIN;
+    expect_failure(7);
+    headers(480);
+    approve();
+    fault = DROP_BEGIN;
+    expect_failure(3);
+    begin(480);
+    assert(packet(0, image, 0));
+    expect_failure(2);
+    begin(480);
+    assert(packet(0, image, 241));
+    expect_failure(2);
+    begin(480);
+    mtu(23);
+    assert(packet(0, image, 17));
+    expect_failure(2);
+    begin(480);
+    assert(!packet(0, image, 32) && packet(0, image, 32));
+    expect_failure(2);
+    begin(480);
+    assert(packet(1, image, 1));
+    expect_failure(2);
+    begin(480);
+    assert(packet(UINT32_MAX, image, 1));
+    expect_failure(2);
+    begin(320);
+    assert(!packet(0, image, 240) && packet(240, image + 240, 81));
+    expect_failure(2);
+    begin(480);
+    for (unsigned i = 0; i < 32; ++i)
+        assert(!packet(i, image + i, 1));
+    assert(packet(32, image + 32, 1));
+    expect_failure(7);
+    begin(480);
+    assert(!packet(0, image, 240) && !packet(240, image + 240, 240));
+    assert(command(3)); /* final packet accepted, no flash write yet */
+    expect_failure(2);
+    begin(480);
+    subscribe(false);
+    expect_failure(3);
+    begin(480);
+    clock_us += 30000000;
+    expect_failure(3);
+    begin(480);
+    ble_hs_cfg.reset_cb(1);
+    ble_hs_cfg.sync_cb();
+    host_step(NULL);
+    expect_failure(3);
+    begin(480);
+    assert(!packet(0, image, 240));
+    assert(!command(4));
+    expect_failure(3);
+    assert(!writes);
+
+    unsigned invalid[] = {0, 1, 3, 12, 13, 23, 32, 80, 88};
+    for (unsigned i = 0; i < sizeof invalid / sizeof *invalid; ++i) {
+        uint8_t bad[120];
+        memcpy(bad, image, sizeof bad);
+        bad[invalid[i]] ^= 0x80;
+        begin(480);
+        assert(packet(0, bad, sizeof bad));
+        expect_failure(6);
+    }
+    uint8_t bad[120];
+    memcpy(bad, image, sizeof bad);
+    memset(bad + 60, 'X', 20); /* no NUL in version field */
+    begin(480);
+    assert(packet(0, bad, sizeof bad));
+    expect_failure(6);
+    assert(!writes && !selections);
+
+    begin(480);
+    assert(!packet(0, image, 240));
+    clock_us += 30000;
+    fault = BAD_WRITE;
+    expect_failure(4);
+    begin(480);
+    assert(!packet(0, image, 240));
+    clock_us += 30000;
+    fault = DROP_WRITE;
+    expect_failure(3);
+    begin(480);
+    assert(!packet(0, image, 240));
+    clock_us += 30000;
+    fault = RECONNECT_WRITE;
+    fastota_poll();
+    fault = OK;
+    assert(!open_handle && !check_status(FASTOTA_IDLE, 0));
+    assert(packet(240, image + 240, 240));
+    expect_failure(1);
+
+    // No FINISH command. A bad first sector must stop an incomplete image.
+    for (int fi = CORRUPT_WRITE; fi <= BAD_READ; ++fi) {
+        begin(8192);
+        for (unsigned i = 0; i < 18; ++i)
+            assert(!packet(i * 240, image + i * 240, 240));
+        fault = fi;
+        expect_failure(4);
+        assert(!selections && used == 4096);
+    }
+    puts("PASS readback mismatch and read fault stopped at first sector before FINISH");
+    write_small();
+    flash[479] ^= 1; /* damaged flash must fail even if the sent stream was correct */
+    assert(!command(3));
+    expect_failure(5);
+    write_small();
+    flash[80] ^= 1;
+    assert(!command(3));
+    expect_failure(6);
+    write_small();
+    assert(!command(3));
+    fastota_cancel();
+    expect_failure(3);
+    const int inject[] = {BAD_READ, DROP_READ, DROP_END, BAD_END, BAD_LENGTH, BAD_BOOT, BAD_READBACK};
+    const int errors[] = {4, 3, 3, 6, 6, 8, 8};
+    for (unsigned i = 0; i < sizeof inject / sizeof *inject; ++i) {
+        write_small();
+        assert(!command(3));
+        fault = inject[i];
+        expect_failure(errors[i]);
+        if (i < 5)
+            assert(!selections);
+    }
+    assert(selections == 2);
+    puts("PASS protocol errors 1-8, physical approval, reconnects, timeouts, flash and boot failures");
+}
+
+static void transfer(unsigned total, unsigned payload) {
+    unsigned sent = 0, written = 0, pending[32], head = 0, count = 0, packets = 0;
+    unsigned w0 = writes, n0 = notifications;
+    mtu(payload <= 16 ? 23 : 247);
+    begin(total);
+    host_step(NULL);
+    assert(notice[1] == FASTOTA_RECEIVE && notice[16] == (payload <= 16 ? 16 : 240));
+    assert(!notice[17] && u32(notice + 8) == total);
+    for (unsigned tick = 0; written < total; ++tick) {
+        assert(tick < total + 100); /* finite-window liveness */
+        while (sent < total && count < 32) {
+            unsigned n = total - sent < payload ? total - sent : payload;
+            assert(!packet(sent, image + sent, n));
+            sent += n;
+            pending[(head + count++) % 32] = sent;
+            ++packets;
+        }
+        clock_us += 5000;
+        fastota_poll();
+        if (!tick) {
+            busy = true;
+            host_step(NULL);
+            busy = false;
+            no_buffer = true;
+            host_step(NULL);
+            no_buffer = false;
+            assert(notifications == n0 + 1);
+        }
+        host_step(NULL);
+        written = check_status(FASTOTA_RECEIVE, 0);
+        assert(written == used && written <= sent && u32(notice + 4) == written);
+        while (count && pending[head] <= written) {
+            head = (head + 1) % 32;
+            --count;
+        }
+    }
+    assert(!count && !memcmp(flash, image, total));
+    assert(writes - w0 < packets && notifications - n0 < packets);
+    if (payload == 240)
+        assert(writes - w0 == (total + 4095) / 4096);
+    assert(!command(3));
+    check_status(FASTOTA_VERIFY, 0);
+    fastota_poll();
+    host_step(NULL);
+    assert(check_status(FASTOTA_READY, 0) == total && notice[1] == FASTOTA_READY);
+    assert(boot != running && !open_handle && ends + aborts == begins);
+    assert(command(4));
+    if (running == 0)
+        assert(!command(5));
+    clock_us += (running ? 8000000 : 150000) - 75001;
+    host_step(NULL);
+    assert(terminations == 0);
+    ++clock_us;
+    host_step(NULL);
+    host_step(NULL);
+    assert(terminations == 1);
+    disconnect();
+    clock_us += 74999;
+    fastota_poll();
+    assert(!restarts);
+    ++clock_us;
+    fastota_poll();
+    assert(restarts == 1);
+    printf("PASS slot %u->%u, %u bytes, payload %u, %u packets, %u writes, %u notifications, %s restart\n",
+           running, boot, total, payload, packets, writes - w0, notifications - n0, running ? "auto" : "cmd5");
+}
+
+// Feed ZL01 and DP01 through real GATT callbacks with the same Flash mocks as raw OTA.
+static void compact_transfer(unsigned size) {
+    const unsigned fragment = CONFIG_BT_NIMBLE_ATT_PREFERRED_MTU - 4;
+    struct os_mbuf info = {0};
+    assert(!access_chr(5, CONN, &info) && info.len == 10 && !memcmp(info.data, "FT01", 4));
+    sha(image, size, digest);
+    for (unsigned trial = 0; trial < 3; ++trial) {
+        mtu(CONFIG_BT_NIMBLE_ATT_PREFERRED_MTU);
+        struct os_mbuf first = {.len = 20, .data = {0x81}}, second = {.len = 18, .data = {2}};
+        memcpy(first.data + 1, &size, 4);
+        memcpy(first.data + 5, digest, 15);
+        memcpy(second.data + 1, digest + 15, 17);
+        assert(!access_chr(CONTROL, CONN, &first) && !access_chr(CONTROL, CONN, &second));
+        uint8_t state[20], shown[32];
+        fastota_snapshot(state, shown);
+        assert(state[3] == 64 && (state[16] + 256u * state[17]) == fragment && fastota_approve(digest));
+        fastota_poll();
+        struct os_mbuf pkt = {0};
+        unsigned sent = 0, seq = 0, ack = 0;
+        while (sent < size) {
+            unsigned n = size - sent > fragment ? fragment : size - sent;
+            pkt.len = n + 1;
+            pkt.data[0] = seq++;
+            memcpy(pkt.data + 1, image + sent, n);
+            if (trial == 0 && seq == 2) {
+                pkt.data[0] = 0;
+                assert(access_chr(DATA, CONN, &pkt));
+                break;
+            }
+            if (trial == 1 && seq == 65) {
+                assert(access_chr(DATA, CONN, &pkt));
+                break;
+            }
+            assert(!access_chr(DATA, CONN, &pkt));
+            sent += n;
+            while (trial == 2 && ((sent + fragment - 1) / fragment - ack / fragment >= 64 || (sent == size && ack < size))) {
+                clock_us += 5000;
+                fastota_poll();
+                fastota_snapshot(state, shown);
+                assert(state[1] == FASTOTA_RECEIVE && u32(state + 4) > ack);
+                ack = u32(state + 4);
+            }
+        }
+        if (trial < 2) {
+            expect_failure(trial ? 7 : 2);
+            continue;
+        }
+        assert(!memcmp(flash, image, size) && !command(3));
+        fastota_poll();
+        fastota_snapshot(state, shown);
+        assert(seq > 256 && state[1] == FASTOTA_READY && boot != running);
+    }
+    puts("PASS FT01 64 packets, wrap, duplicate, overflow and activation");
+}
+
+static void compressed_transfer(unsigned size, unsigned payload) {
+    struct os_mbuf caps = {0};
+    assert(!access_chr(3, CONN, &caps) && caps.len == 4 && !memcmp(caps.data, "ZL01", 4));
+    mtu(payload <= 16 ? 23 : 247);
+    bool delta = getenv("TEST_DP01") != NULL;
+    uint8_t *input = image;
+    unsigned bytes = size, prefix = delta ? 36 : 4;
+    if (delta) {
+        struct os_mbuf base_id = {0};
+        assert(!access_chr(4, CONN, &base_id) && base_id.len == 36 && !memcmp(base_id.data, "DP01", 4));
+        input = malloc(size + (size / 8191 + 1) * 6);
+        assert(input);
+        bytes = 0;
+        for (unsigned off = 0; off < size;) {
+            uint16_t n = size - off > 8191 ? 8191 : size - off;
+            uint32_t src = (off / 8191) % 2 == 0 ? off : UINT32_MAX;
+            memcpy(input + bytes, &src, 4);
+            memcpy(input + bytes + 4, &n, 2);
+            bytes += 6;
+            for (unsigned j = 0; j < n; ++j)
+                input[bytes++] = image[off + j] - (src == UINT32_MAX ? 0 : 0x5a);
+            off += n;
+        }
+    }
+    uLongf len = compressBound(bytes);
+    uint8_t *wire = malloc(len + prefix + 1);
+    assert(wire && compress2(wire + prefix, &len, input, bytes, 6) == Z_OK);
+    if (delta) {
+        memset(wire + 4, 0xab, 32);
+        free(input);
+    }
+    unsigned total = (unsigned)len + prefix;
+    memcpy(wire, &size, 4);
+    sha(image, size, digest);
+    for (int trial = 0; trial < 5; ++trial) {
+        unsigned count = total + (trial == 1) - (trial == 2);
+        wire[total] = 0x11;
+        if (trial == 0) wire[total - 1] ^= 1;
+        struct os_mbuf first = {.len = 20, .data = {delta ? 7 : 6}}, second = {.len = 18, .data = {2}};
+        memcpy(first.data + 1, &count, 4);
+        memcpy(first.data + 5, digest, 15);
+        memcpy(second.data + 1, digest + 15, 17);
+        assert(!access_chr(CONTROL, CONN, &first) && !access_chr(CONTROL, CONN, &second));
+        approve();
+        test_hash_bytes = 0;
+        fastota_poll();
+        unsigned sent = 0;
+        while (sent < count) {
+            unsigned n = count - sent < payload ? count - sent : payload;
+            assert(!packet(sent, wire + sent, n));
+            sent += n;
+            if (trial == 3) {
+                disconnect();
+                break;
+            }
+            clock_us += 7000;
+            fastota_poll();
+            if (trial == 1 && sent == total) break; /* end arrived before declared tail */
+        }
+        if (trial == 0) wire[total - 1] ^= 1;
+        if (trial < 4) {
+            expect_failure(trial == 1 ? 2 : trial == 3 ? 3 : 6);
+            continue;
+        }
+        assert(check_status(FASTOTA_RECEIVE, 0) == count);
+        // Sparse mmap reads bypass esp_partition_read. The highest actual
+        // write can stop at 4096 when previous failed attempts left matching
+        // pages. Require every byte hashed, compared and independently reread.
+        assert(test_hash_bytes == size && !memcmp(image, flash, size));
+        assert(used == size || (mapped && used > 0 && used < size));
+        assert(!command(3));
+        fastota_poll();
+        assert(check_status(FASTOTA_READY, 0) == count && boot != running);
+        assert(used == size && test_hash_bytes == (size_t)size * 2);
+    }
+    free(wire);
+    printf("PASS %s slot %u->%u, wire %u, image %u, payload %u, corrupt/tail/truncation/disconnect\n",
+           delta ? "DP01" : "ZL01", running, boot, total, size, payload);
+}
+
+
+static void vector_transfer(unsigned total, unsigned payload, char **argv) {
+    static uint8_t wire[SIZE];
+    FILE *f = fopen(argv[4], "rb");
+    assert(f);
+    uint32_t len = (uint32_t)fread(wire, 1, sizeof wire, f);
+    assert(len && fgetc(f) == EOF && !ferror(f));
+    fclose(f);
+    unsigned mode = (unsigned)atoi(argv[5]);
+    bool fast = (mode & 0x80) != 0;
+    fast_vector = fast;
+    if (fast) {
+        mtu(CONFIG_BT_NIMBLE_ATT_PREFERRED_MTU);
+        payload = CONFIG_BT_NIMBLE_ATT_PREFERRED_MTU - 4;
+    }
+    int expected = atoi(argv[6]);
+    unsigned failure = (unsigned)atoi(argv[7]);
+    const int failures[] = {OK, BAD_MAP, BAD_RESUME, BAD_OFFSET, BAD_ERASE, DROP_ERASE, CORRUPT_OFFSET};
+    assert(failure < sizeof failures / sizeof *failures);
+    fault = failures[failure];
+    struct os_mbuf first = {.len = 20}, second = {.len = 18, .data = {2}};
+    sha(image, total, digest);
+    first.data[0] = mode;
+    memcpy(first.data + 1, &len, 4);
+    memcpy(first.data + 5, digest, 15);
+    memcpy(second.data + 1, digest + 15, 17);
+    assert(!access_chr(CONTROL, CONN, &first) && !access_chr(CONTROL, CONN, &second));
+    approve();
+    uint8_t state[20], ignored[32];
+    unsigned sent = 0, ack = 0, seq = 0;
+    for (unsigned tick = 0;; ++tick) {
+        assert(tick <= len + 5000);
+        clock_us += 8000;
+        fastota_poll();
+        fastota_snapshot(state, ignored);
+        if (state[1] == FASTOTA_ERROR || state[1] == FASTOTA_READY)
+            break;
+        assert(state[1] == FASTOTA_RECEIVE && u32(state + 4) <= sent && u32(state + 4) >= ack);
+        ack = u32(state + 4);
+        if (ack == len) {
+            assert(!command(3));
+        } else if (sent < len && sent - ack < 16 * payload) {
+            unsigned n = len - sent < payload ? len - sent : payload;
+            if (fast) {
+                struct os_mbuf pkt = {.len = n + 1};
+                pkt.data[0] = (uint8_t)seq++;
+                memcpy(pkt.data + 1, wire + sent, n);
+                assert(!access_chr(DATA, CONN, &pkt));
+            } else {
+                assert(!packet(sent, wire + sent, n));
+            }
+            sent += n;
+        }
+    }
+    if (expected) {
+        if (state[1] != FASTOTA_ERROR || (expected > 0 && state[2] != expected))
+            fprintf(stderr, "%s expected %d got %u/%u\n", argv[8], expected, state[1], state[2]);
+        assert(state[1] == FASTOTA_ERROR && (expected < 0 || state[2] == expected));
+        assert(boot == running && !selections);
+    } else {
+        assert(state[1] == FASTOTA_READY && boot != running && selections == 1);
+        assert(!memcmp(flash, image, total));
+    }
+    assert(!mapped && !open_handle && begins == ends + aborts);
+    printf("PASS %s mode %u payload %u error %u\n", argv[8], mode, payload, state[2]);
+}
+
+int main(int argc, char **argv) {
+    assert(argc >= 3);
+    running = boot = (unsigned)atoi(argv[1]);
+    unsigned payload = (unsigned)atoi(argv[2]);
+    unsigned total = payload == 113 ? SIZE : 32784;
+    for (unsigned i = 288; i < total; ++i)
+        image[i] = (uint8_t)(i * 13 + i / 239);
+    image[0] = 0xe9;
+    image[1] = 1;
+    image[3] = 0x2f;
+    image[12] = 5;
+    image[29] = 1;
+    memcpy(image + 32, "\x32\x54\xcd\xab", 4);
+    memcpy(image + 48, TEST_VERSION, sizeof TEST_VERSION);
+    memcpy(image + 80, "fastota_demo", sizeof "fastota_demo");
+    ++otadata.size;
+    assert(!fastota_start());
+    --otadata.size;
+    slots[1 - running].address = slots[running].address;
+    assert(!fastota_start());
+    slots[1 - running].address = running ? 0x10000 : 0x200000;
+    assert(fastota_start() && !fastota_start());
+    ble_hs_cfg.sync_cb();
+    host_step(NULL);
+    connect_peer();
+    check_status(FASTOTA_IDLE, 0);
+    if (payload == 240) {
+        failures();
+        uint8_t wrong[120];
+        memcpy(wrong, image, sizeof wrong);
+        memcpy(wrong + 80, WRONG_PRODUCT, sizeof WRONG_PRODUCT);
+        if (argc >= 5 && *argv[4]) {
+            FILE *other = fopen(argv[4], "rb");
+            assert(other && fread(wrong, 1, sizeof wrong, other) == sizeof wrong);
+            fclose(other);
+        }
+        unsigned before = writes, previous_selections = selections;
+        begin(480);
+        assert(!packet(0, wrong, 111));
+        assert(packet(111, wrong + 111, 9)); /* first complete descriptor */
+        expect_failure(6);
+        assert(writes == before && selections == previous_selections);
+        printf("PASS %s rejected %.31s before image write and slot selection\n", EXPECT_NAME, wrong + 80);
+    }
+    if (argc >= 4 && *argv[3]) {
+        FILE *f = fopen(argv[3], "rb");
+        assert(f);
+        total = (unsigned)fread(image, 1, sizeof image, f);
+        assert(total >= 4096 && fgetc(f) == EOF && !ferror(f));
+        fclose(f);
+    }
+    if (argc == 9)
+        vector_transfer(total, payload, argv);
+    else if (getenv("TEST_FT01"))
+        compact_transfer(total);
+    else if (getenv("TEST_ZL01") || getenv("TEST_DP01"))
+        compressed_transfer(total, payload);
+    else
+        transfer(total, payload);
+    return 0;
+}

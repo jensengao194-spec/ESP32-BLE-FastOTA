@@ -1,0 +1,241 @@
+package org.fastota.client;
+
+import java.util.Arrays;
+import java.util.Base64;
+import java.util.Random;
+import java.util.zip.Inflater;
+import java.nio.charset.StandardCharsets;
+import static org.fastota.client.Protocol.*;
+
+/** Executable host tests. Fixtures are synthetic and are never flashed. */
+public final class ProtocolTest {
+    static int checks;
+    static void check(boolean condition) {
+        checks++;
+        if (!condition) throw new AssertionError("check "+checks);
+    }
+    static void rejects(Fault fault,Runnable r) {
+        try { r.run(); throw new AssertionError("accepted "+fault); }
+        catch (Invalid e) { check(e.fault==fault); }
+    }
+    static void copy(byte[] to,int at,byte[] src) { System.arraycopy(src,0,to,at,src.length); }
+    static byte[] makeImage(boolean random) {
+        byte[] b=new byte[32+16384+16+32];
+        if (random) new Random(42).nextBytes(b);
+        Arrays.fill(b,0,112,(byte)0);
+        b[0]=(byte)0xe9; b[1]=1; b[12]=5; b[23]=1;
+        put(b,28,16384); put(b,32,0xabcd5432);
+        b[48]='1';
+        copy(b,80,"fastota_demo".getBytes(StandardCharsets.US_ASCII));
+        int x=0xef;
+        for (int i=32;i<32+16384;i++) x^=b[i];
+        b[b.length-33]=(byte)x;
+        copy(b,b.length-32,sha(b,b.length-32));
+        return b;
+    }
+    static byte[] patch(Image img,boolean compact,int source,int count,int data) {
+        byte[] rec=new byte[6+data];
+        put(rec,0,source);
+        rec[4]=(byte)count; rec[5]=(byte)(count>>8);
+        return sidecar(img,compact,rec);
+    }
+    static byte[] sidecar(Image img,boolean compact,byte[] rec) {
+        byte[] z=zlib(rec);
+        byte[] p=new byte[100+z.length];
+        copy(p,0,(compact?"DP02":"DP01").getBytes(StandardCharsets.US_ASCII));
+        copy(p,4,img.hash);
+        put(p,68,img.raw.length);
+        System.arraycopy(z,4,p,104,z.length-4);
+        sign(p);
+        return p;
+    }
+    static byte[] xzSidecar(Image img) {
+        byte[] stream=Base64.getDecoder().decode(
+                "/Td6WFoAAAFpIt42BMCFAdCAASEBEgAAAAAAAMqkTgvgQE8AfV0AdIA8GglXMxhyNXfwWcECpbDTsREWA9TxnEZgklYDTjzJmOhGGq6YlqiCERO4gGoCHxbVPxzpPXmscv2rVtuYNcUDNc54XRj+dhKtJzJLdD/maevaMalCg3NikMc6zeKX2tj2tpf8dY6aQQtmiQ7b6+wR3s/xSZ9iBqYngAAAAAAAoq31zwABnQHQgAEAqGu3gT4wDYsCAAAAAAFZWg==");
+        byte[] wire=new byte[4+stream.length];
+        put(wire,0,img.raw.length);
+        System.arraycopy(stream,0,wire,4,stream.length);
+        byte[] p=new byte[68+wire.length];
+        copy(p,0,"XZ01".getBytes(StandardCharsets.US_ASCII));
+        copy(p,4,img.hash);
+        System.arraycopy(wire,0,p,68,wire.length);
+        copy(p,36,sha(wire,wire.length));
+        return p;
+    }
+    static void resign(byte[] p) {
+        byte[] wire=Arrays.copyOfRange(p,68,p.length);
+        copy(p,36,sha(wire,wire.length));
+    }
+    static void sign(byte[] p) { copy(p,36,sha(Arrays.copyOfRange(p,68,p.length),p.length-68)); }
+    static Plan choosePatch(Image img,byte[] p) {
+        return choose(img,img.product,65536,false,new byte[32],true,p);
+    }
+    static Status status(int total,int ack,int window) {
+        byte[] p=new byte[20];
+        p[0]=1; p[1]=RECEIVE; p[3]=(byte)window;
+        put(p,4,ack); put(p,8,total); put(p,12,0x1f0000);
+        p[16]=(byte)243; p[19]=(byte)0xc3;
+        return new Status(p);
+    }
+    static void windows(boolean fast) {
+        int length=100000;
+        Window w=new Window(new byte[length],fast);
+        check(w.next()==null);
+        int limit=fast?64:32;
+        w.update(status(length,0,255),247);
+        int payload=fast?243:240;
+        for (int i=0;i<limit;i++) {
+            byte[] p=w.next();
+            check(p.length==244 && (fast?(p[0]&255)==i:u32(p,0)==w.sent));
+            w.accepted(p.length);
+        }
+        check(w.next()==null);
+        w.update(status(length,payload-1,255),247);
+        check(w.next()==null);
+        w.update(status(length,payload,255),247);
+        check(w.next()!=null);
+        w.update(status(length,0,1),247);
+        check(w.ack==payload && w.next()!=null);
+        rejects(Fault.ACK,()->w.update(status(length,w.sent+1,4),247));
+        rejects(Fault.ACK,()->w.update(status(length-1,w.sent,4),247));
+        for (int i=limit;w.sent<length;i++) {
+            w.update(status(length,w.sent,1),23);
+            byte[] packet=w.next();
+            check(packet.length<=20 && (fast?(packet[0]&255)==(i&255):u32(packet,0)==w.sent));
+            w.accepted(packet.length);
+            check(w.next()==null);
+        }
+        w.update(status(length,length,1),23);
+        check(w.ack==length && w.ends.isEmpty());
+    }
+    public static void main(String[] args) throws Exception {
+        Image img=new Image(makeImage(false));
+        check(img.product.equals("fastota_demo") && img.version.equals("1"));
+        for (int i:new int[]{0,1,12,23,28,32,48,80,115,img.raw.length-1}) {
+            byte[] b=img.raw.clone();
+            b[i]^=1;
+            rejects(i==b.length-1?Fault.HASH:i>=48?Fault.CHECKSUM:Fault.IMAGE,()->new Image(b));
+        }
+        byte[] shortDescriptor=img.raw.clone();
+        put(shortDescriptor,28,80);
+        rejects(Fault.IMAGE,()->new Image(shortDescriptor));
+        byte[] shortImage=Arrays.copyOf(img.raw,img.raw.length-1);
+        rejects(Fault.IMAGE,()->new Image(shortImage));
+        rejects(Fault.PRODUCT,()->choose(img,"other",65536,true,null,false,null));
+        rejects(Fault.SIZE,()->choose(img,img.product,4096,true,null,false,null));
+        Plan z=choose(img,img.product,img.raw.length,true,null,false,null);
+        check(z.mode==ZL01 && u32(z.wire,0)==img.raw.length);
+        Inflater inf=new Inflater();
+        inf.setInput(z.wire,4,z.wire.length-4);
+        byte[] out=new byte[img.raw.length];
+        check(inf.inflate(out)==out.length && Arrays.equals(img.raw,out) && inf.finished());
+        inf.end();
+        check(choosePatch(img,null).mode==RAW);
+        Image randomImage=new Image(makeImage(true));
+        Plan automatic=choose(randomImage,img.product,65536,true,null,false,null);
+        check(automatic.wire.length==Math.min(randomImage.raw.length,randomImage.compressed.length));
+        byte[] fxz=xzSidecar(img);
+        Plan xz=choose(img,img.product,65536,false,null,true,true,Selection.AUTO,fxz);
+        check(xz.mode==XZ01 && Arrays.equals(xz.wire,Arrays.copyOfRange(fxz,68,fxz.length)));
+        check(xz.wire.length<img.raw.length);
+        byte[] xzBegin=start(xz,img.hash,false);
+        check((xzBegin[0]&255)==XZ01 && u32(xzBegin,1)==xz.wire.length);
+        check((start(xz,img.hash,true)[0]&255)==(XZ01|128));
+        Plan preferZlib=choose(img,img.product,65536,true,null,true,true,Selection.AUTO,fxz);
+        check(preferZlib.mode==ZL01 && preferZlib.skipped==Fault.LARGER);
+        Plan fullXz=choose(img,img.product,65536,false,null,true,true,Selection.FULL,fxz);
+        check(fullXz.mode==XZ01);
+        Plan noXz=choose(img,img.product,65536,true,null,true,false,Selection.AUTO,fxz);
+        check(noXz.mode==ZL01 && noXz.skipped==Fault.UNSUPPORTED);
+        rejects(Fault.MODE,()->choose(img,img.product,65536,true,null,true,true,Selection.DELTA,fxz));
+        rejects(Fault.SIDECAR,()->choose(img,img.product,65536,true,new byte[32],true,true,Selection.DELTA,null));
+        byte[] badXzFlag=fxz.clone();
+        badXzFlag[68+4+7]=4;
+        resign(badXzFlag);
+        Plan flagFallback=choose(img,img.product,65536,true,null,true,true,Selection.AUTO,badXzFlag);
+        check(flagFallback.mode==ZL01 && flagFallback.skipped==Fault.XZ);
+        byte[] badXzMagic=fxz.clone();
+        badXzMagic[68+4]^=1;
+        resign(badXzMagic);
+        check(choose(img,img.product,65536,true,null,true,true,Selection.AUTO,badXzMagic).skipped==Fault.XZ);
+        byte[] badXzHeaderCrc=fxz.clone();
+        badXzHeaderCrc[68+4+8]^=1;
+        resign(badXzHeaderCrc);
+        check(choose(img,img.product,65536,true,null,true,true,Selection.AUTO,badXzHeaderCrc).skipped==Fault.XZ);
+        byte[] badXzBlockCrc=fxz.clone();
+        badXzBlockCrc[68+4+168]^=1;
+        resign(badXzBlockCrc);
+        check(choose(img,img.product,65536,true,null,true,true,Selection.AUTO,badXzBlockCrc).skipped==Fault.XZ);
+        byte[] badTargetHash=fxz.clone();
+        badTargetHash[4]^=1;
+        check(choose(img,img.product,65536,true,null,true,true,Selection.AUTO,badTargetHash).skipped==Fault.HASH);
+        byte[] badWireHash=fxz.clone();
+        badWireHash[36]^=1;
+        check(choose(img,img.product,65536,true,null,true,true,Selection.AUTO,badWireHash).skipped==Fault.HASH);
+        byte[] badWireSize=fxz.clone();
+        badWireSize[68]^=1;
+        resign(badWireSize);
+        check(choose(img,img.product,65536,true,null,true,true,Selection.AUTO,badWireSize).skipped==Fault.SIZE);
+        byte[] damagedWire=fxz.clone();
+        damagedWire[68+4+30]^=1;
+        check(choose(img,img.product,65536,true,null,true,true,Selection.AUTO,damagedWire).skipped==Fault.HASH);
+        int n=img.raw.length;
+        byte[] dp1=patch(img,false,0,n,n);
+        byte[] literal=patch(img,true,-1,n,n);
+        byte[] dp2=patch(img,true,0x80000000,n,0);
+        Plan fullIgnoresDelta=choose(img,img.product,65536,true,new byte[32],true,true,Selection.FULL,dp2);
+        check(fullIgnoresDelta.mode!=DP02 && fullIgnoresDelta.skipped==null);
+        check(choose(img,img.product,65536,true,new byte[32],true,true,Selection.DELTA,dp2).mode==DP02);
+        check(choosePatch(img,dp1).mode==DP01);
+        check(choosePatch(img,literal).mode==DP02);
+        Plan small=choosePatch(img,dp2);
+        check(small.mode==DP02 && Arrays.equals(small.wire,Arrays.copyOfRange(dp2,68,dp2.length)));
+        check(choose(img,img.product,65536,true,null,true,dp2).skipped==Fault.BASE);
+        check(choose(img,img.product,65536,true,new byte[32],false,dp2).skipped==Fault.UNSUPPORTED);
+        byte[] first=start(small,img.hash,true),second=finishHeader(img.hash);
+        check(first.length==20 && (first[0]&255)==136 && u32(first,1)==small.wire.length);
+        check(second.length==18 && second[0]==2);
+        check(Arrays.equals(Arrays.copyOfRange(first,5,20),Arrays.copyOf(img.hash,15)));
+        check(Arrays.equals(Arrays.copyOfRange(second,1,18),Arrays.copyOfRange(img.hash,15,32)));
+        for (int i:new int[]{4,35,36,67,100,104}) {
+            byte[] p=dp2.clone(); p[i]^=1;
+            check(choosePatch(img,p).skipped==Fault.HASH);
+        }
+        byte[] wrongSize=dp2.clone(); wrongSize[68]^=1; sign(wrongSize);
+        check(choosePatch(img,wrongSize).skipped==Fault.SIZE);
+        byte[] oversized=Arrays.copyOf(dp2,img.raw.length+68); sign(oversized);
+        check(choosePatch(img,oversized).skipped==Fault.LARGER);
+        byte[] wrong=dp2.clone(); wrong[103]=1; sign(wrong);
+        check(choosePatch(img,wrong).skipped==Fault.BASE);
+        byte[] extra=Arrays.copyOf(dp2,dp2.length+1); sign(extra);
+        check(choosePatch(img,extra).skipped==Fault.PATCH);
+        byte[] truncated=Arrays.copyOf(dp2,dp2.length-1); sign(truncated);
+        check(choosePatch(img,truncated).skipped==Fault.PATCH);
+        for (byte[] bad:new byte[][]{patch(img,true,0x8000ffff,n,0),patch(img,true,0,0,0),
+                patch(img,false,0x80000000,n,0),patch(img,false,0,n,n-1),
+                patch(img,true,0x80000000,n+1,0),patch(img,true,0x80000000,n-1,0),
+                patch(img,true,-1,n,0),patch(img,true,0x80000000,n,1)}) {
+            check(choosePatch(img,bad).skipped==Fault.PATCH);
+        }
+        byte[] many=new byte[8193*6];
+        for (int i=0;i<many.length;i+=6) { many[i+3]=(byte)128; many[i+4]=2; }
+        check(choosePatch(img,sidecar(img,true,many)).skipped==Fault.PATCH);
+        rejects(Fault.STATUS,()->new Status(new byte[19]));
+        rejects(Fault.STATUS,()->status(4,5,1));
+        rejects(Fault.STATUS,()->status(4,0,0));
+        check(committedReady(stateStatus(READY,0,100,100),100));
+        check(!committedReady(stateStatus(READY,0,100,99),100));
+        check(!committedReady(stateStatus(READY,1,100,100),100));
+        check(!committedReady(stateStatus(ERROR,5,100,100),100));
+        check(!committedReady(stateStatus(VERIFY,0,100,100),100));
+        windows(true); windows(false);
+        System.out.println("FastOTA protocol checks passed: "+checks);
+    }
+    static Status stateStatus(int state,int error,int total,int ack) {
+        byte[] p=new byte[20];
+        p[0]=1; p[1]=(byte)state; p[2]=(byte)error; p[3]=1;
+        put(p,4,ack); put(p,8,total); put(p,12,0x1f0000);
+        p[16]=(byte)243; p[19]=(byte)0xc3;
+        return new Status(p);
+    }
+}

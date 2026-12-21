@@ -1,0 +1,335 @@
+package org.fastota.client;
+
+import java.io.ByteArrayOutputStream;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.util.ArrayDeque;
+import java.util.Arrays;
+import java.util.zip.CRC32;
+import java.util.zip.DataFormatException;
+import java.util.zip.Deflater;
+import java.util.zip.Inflater;
+
+/** Wire format and offline checks. No Android dependency. */
+final class Protocol {
+    static final int RAW = 1, ZL01 = 6, DP01 = 7, DP02 = 8, XZ01 = 10;
+    static final int IDLE=0, HEADER=1, CONFIRM=2, PREPARE=3, RECEIVE=4, VERIFY=5, READY=6, ERROR=7;
+    static final int FILE_LIMIT = 8 * 1024 * 1024;
+
+    enum Selection { AUTO, FULL, DELTA }
+    enum Fault {
+        IMAGE, CHECKSUM, HASH, PRODUCT, SIZE, PATCH, XZ, BASE, UNSUPPORTED, LARGER,
+        SIDECAR, MODE, STATUS, ACK
+    }
+    static final class Invalid extends IllegalArgumentException {
+        final Fault fault;
+        Invalid(Fault reason) { super(reason.name()); fault = reason; }
+    }
+    static void require(boolean ok, Fault f) { if (!ok) throw new Invalid(f); }
+    static int u16(byte[] p, int i) { return (p[i]&255) | ((p[i+1]&255)<<8); }
+    static long u32(byte[] p, int i) { return u16(p,i) | (long)u16(p,i+2)<<16; }
+    static void put(byte[] p, int i, int n) {
+        for (int k=0; k<4; k++) p[i+k]=(byte)(n >>> (k*8));
+    }
+    static byte[] sha(byte[] p, int count) {
+        try {
+            MessageDigest md=MessageDigest.getInstance("SHA-256");
+            md.update(p,0,count);
+            return md.digest();
+        } catch (NoSuchAlgorithmException impossible) { throw new AssertionError(impossible); }
+    }
+    static String hex(byte[] digest) {
+        StringBuilder s=new StringBuilder();
+        for (byte b : digest) s.append("0123456789ABCDEF".charAt((b&255)>>4))
+                              .append("0123456789ABCDEF".charAt(b&15));
+        return s.toString();
+    }
+    static String ascii(byte[] p, int i, int length) {
+        return new String(p,i,length,StandardCharsets.US_ASCII);
+    }
+    static String field(byte[] p, int i) {
+        int end=i;
+        while (end<i+32 && p[end]!=0) end++;
+        require(end>i && end<i+32,Fault.IMAGE);
+        return ascii(p,i,end-i);
+    }
+    static final class Image {
+        final byte[] raw, hash, compressed;
+        final String version, product;
+        Image(byte[] p) {
+            int n=p.length;
+            require(n>=32+256+16+32 && n<=FILE_LIMIT && (p[0]&255)==0xe9 && u16(p,12)==5 &&
+                    p[1]>=1 && p[1]<=16 && p[23]==1 && u32(p,32)==0xabcd5432L,Fault.IMAGE);
+            int at=24, checksum=0xef;
+            for (int i=0; i<p[1]; i++) {
+                require(at+8<=n,Fault.IMAGE);
+                long size=u32(p,at+4);
+                at+=8;
+                require(size<=n-at && (size&3)==0 && (i!=0 || size>=256),Fault.IMAGE);
+                int end=at+(int)size;
+                while (at<end) checksum ^= p[at++]&255;
+            }
+            int checkAt=at|15;
+            require(checkAt+33==n,Fault.IMAGE);
+            require((p[checkAt]&255)==checksum,Fault.CHECKSUM);
+            require(Arrays.equals(sha(p,n-32),Arrays.copyOfRange(p,n-32,n)),Fault.HASH);
+            version=field(p,48);
+            product=field(p,80);
+            require(product.matches("[ -~]+"),Fault.PRODUCT);
+            raw=p;
+            hash=sha(p,n);
+            compressed=zlib(p);
+        }
+    }
+    static byte[] zlib(byte[] raw) {
+        Deflater z=new Deflater(9);
+        try {
+            ByteArrayOutputStream out=new ByteArrayOutputStream();
+            byte[] buf=new byte[16384];
+            put(buf,0,raw.length);
+            out.write(buf,0,4);
+            z.setInput(raw);
+            z.finish();
+            while (!z.finished()) out.write(buf,0,z.deflate(buf));
+            return out.toByteArray();
+        } finally { z.end(); }
+    }
+
+    static final class Plan {
+        final int mode;
+        final byte[] wire;
+        final Fault skipped;
+        Plan(int mode,byte[] wire,Fault skipped) {
+            this.mode=mode; this.wire=wire; this.skipped=skipped;
+        }
+    }
+    static Plan choose(Image img, String product, long capacity, boolean zl, byte[] base,
+                       boolean compact, byte[] sidecar) {
+        return choose(img,product,capacity,zl,base,compact,false,Selection.AUTO,sidecar);
+    }
+    static Plan choose(Image img, String product, long capacity, boolean zl, byte[] base,
+                       boolean compact, boolean xz, Selection selection, byte[] sidecar) {
+        require(img.product.equals(product),Fault.PRODUCT);
+        require(img.raw.length<=capacity,Fault.SIZE);
+        int fullMode=zl && img.compressed.length<img.raw.length?ZL01:RAW;
+        byte[] full=fullMode==ZL01?img.compressed:img.raw;
+        Fault skipped=null;
+        boolean fullSidecar=sidecar!=null && sidecar.length>=4 && ascii(sidecar,0,4).equals("XZ01");
+        if (sidecar!=null && (selection!=Selection.FULL || fullSidecar)) {
+            try {
+                require(sidecar.length>=72 && sidecar.length<=FILE_LIMIT,Fault.PATCH);
+                String type=ascii(sidecar,0,4);
+                if (type.equals("XZ01")) {
+                    require(selection!=Selection.DELTA,Fault.MODE);
+                    require(xz,Fault.UNSUPPORTED);
+                    require(sidecar.length>104,Fault.XZ);
+                    require(Arrays.equals(img.hash,Arrays.copyOfRange(sidecar,4,36)),Fault.HASH);
+                    byte[] wire=Arrays.copyOfRange(sidecar,68,sidecar.length);
+                    require(Arrays.equals(sha(wire,wire.length),Arrays.copyOfRange(sidecar,36,68)),Fault.HASH);
+                    require(u32(wire,0)==img.raw.length,Fault.SIZE);
+                    xzStream(wire,4,img.raw);
+                    require(wire.length<full.length,Fault.LARGER);
+                    return new Plan(XZ01,wire,null);
+                }
+                boolean dp2=type.equals("DP02");
+                require(dp2 || type.equals("DP01"),Fault.PATCH);
+                require(sidecar.length>104,Fault.PATCH);
+                require(!dp2 || compact,Fault.UNSUPPORTED);
+                require(Arrays.equals(img.hash,Arrays.copyOfRange(sidecar,4,36)),Fault.HASH);
+                byte[] wire=Arrays.copyOfRange(sidecar,68,sidecar.length);
+                require(Arrays.equals(sha(wire,wire.length),Arrays.copyOfRange(sidecar,36,68)),Fault.HASH);
+                require(u32(wire,0)==img.raw.length,Fault.SIZE);
+                require(base!=null && Arrays.equals(base,Arrays.copyOfRange(wire,4,36)),Fault.BASE);
+                require(wire.length<full.length,Fault.LARGER);
+                records(wire,img.raw.length,capacity,dp2);
+                return new Plan(dp2?DP02:DP01,wire,null);
+            } catch (Invalid invalid) { skipped=invalid.fault; }
+        }
+        if (selection==Selection.DELTA) throw new Invalid(skipped==null?Fault.SIDECAR:skipped);
+        return new Plan(fullMode,full,skipped);
+    }
+
+    private static void xzStream(byte[] p,int start,byte[] target) {
+        int end=p.length;
+        require(target.length>0 && start<=end-32,Fault.XZ);
+        require((p[start]&255)==0xfd && (p[start+1]&255)==0x37 &&
+                (p[start+2]&255)==0x7a && (p[start+3]&255)==0x58 &&
+                (p[start+4]&255)==0x5a && p[start+5]==0,Fault.XZ);
+        int flags0=p[start+6]&255, flags1=p[start+7]&255;
+        require(flags0==0 && flags1==1 && u32(p,start+8)==crc32(p,start+6,2),Fault.XZ);
+        int footer=end-12;
+        require(p[footer+10]==0x59 && p[footer+11]==0x5a &&
+                u32(p,footer)==crc32(p,footer+4,6) &&
+                p[footer+8]==p[start+6] && p[footer+9]==p[start+7],Fault.XZ);
+        long indexSize=(u32(p,footer+4)+1L)*4L;
+        require(indexSize>=8 && indexSize<=footer-start-12L,Fault.XZ);
+        int indexStart=footer-(int)indexSize;
+        int indexCrc=footer-4;
+        require(indexStart<indexCrc && p[indexStart]==0 &&
+                u32(p,indexCrc)==crc32(p,indexStart,indexCrc-indexStart),Fault.XZ);
+        int[] cursor={indexStart+1};
+        long blocks=vli(p,cursor,indexCrc);
+        require(blocks>0 && blocks<=65536,Fault.XZ);
+        long[] unpadded=new long[(int)blocks];
+        long[] unpacked=new long[(int)blocks];
+        long total=0;
+        for (int i=0;i<blocks;i++) {
+            unpadded[i]=vli(p,cursor,indexCrc);
+            unpacked[i]=vli(p,cursor,indexCrc);
+            require(unpadded[i]>=12 && unpacked[i]>0 && unpacked[i]<=target.length-total,Fault.XZ);
+            total+=unpacked[i];
+        }
+        while (cursor[0]<indexCrc) require(p[cursor[0]++]==0,Fault.XZ);
+        require(cursor[0]==indexCrc && total==target.length,Fault.XZ);
+
+        int at=start+12;
+        int output=0;
+        for (int i=0;i<blocks;i++) {
+            long aligned=(unpadded[i]+3L)&~3L;
+            require(aligned>=unpadded[i] && aligned<=indexStart-at,Fault.XZ);
+            int blockStart=at;
+            int headerSize=((p[at]&255)+1)*4;
+            require(headerSize>=8 && headerSize<=unpadded[i]-4,Fault.XZ);
+            int headerEnd=blockStart+headerSize-4;
+            require(u32(p,headerEnd)==crc32(p,blockStart,headerSize-4),Fault.XZ);
+            int blockFlags=p[blockStart+1]&255;
+            require((blockFlags&0x3c)==0 && (blockFlags&3)==0,Fault.XZ);
+            int[] h={blockStart+2};
+            boolean hasCompressed=(blockFlags&0x40)!=0, hasUncompressed=(blockFlags&0x80)!=0;
+            long compressed=hasCompressed?vli(p,h,headerEnd):-1;
+            long uncompressed=hasUncompressed?vli(p,h,headerEnd):-1;
+            long filter=vli(p,h,headerEnd);
+            long properties=vli(p,h,headerEnd);
+            require(filter==0x21 && properties==1 && h[0]<headerEnd,Fault.XZ);
+            int dictionary=p[h[0]++]&255;
+            require(dictionary<=18,Fault.XZ);
+            while (h[0]<headerEnd) require(p[h[0]++]==0,Fault.XZ);
+            long expectedCompressed=unpadded[i]-headerSize-4;
+            require(expectedCompressed>0 && (!hasCompressed || compressed==expectedCompressed) &&
+                    (!hasUncompressed || uncompressed==unpacked[i]),Fault.XZ);
+            int padEnd=blockStart+(int)aligned;
+            int checkStart=padEnd-4;
+            int padStart=blockStart+headerSize+(int)expectedCompressed;
+            for (int pad=padStart;pad<checkStart;pad++) require(p[pad]==0,Fault.XZ);
+            require(unpacked[i]<=Integer.MAX_VALUE &&
+                    u32(p,checkStart)==crc32(target,output,(int)unpacked[i]),Fault.XZ);
+            output+=(int)unpacked[i];
+            at=padEnd;
+        }
+        require(at==indexStart,Fault.XZ);
+    }
+    private static long crc32(byte[] p,int offset,int count) {
+        CRC32 crc=new CRC32();
+        crc.update(p,offset,count);
+        return crc.getValue();
+    }
+    private static long vli(byte[] p,int[] cursor,int end) {
+        long value=0;
+        for (int i=0;i<9;i++) {
+            require(cursor[0]<end,Fault.XZ);
+            int b=p[cursor[0]++]&255;
+            int part=b&0x7f;
+            value|=(long)part<<(i*7);
+            if ((b&0x80)==0) {
+                require(i==0 || part!=0,Fault.XZ);
+                return value;
+            }
+        }
+        throw new Invalid(Fault.XZ);
+    }
+
+    // v1 exposes slot capacity but no exact running-image length or bytes.
+    // The board must also check active-image bounds and verify the reconstructed target.
+    private static void records(byte[] wire,int target,long capacity,boolean dp2) {
+        Inflater z=new Inflater();
+        byte[] buf=new byte[target+8192*6+1];
+        int length=0;
+        try {
+            z.setInput(wire,36,wire.length-36);
+            while (!z.finished()) {
+                int n=z.inflate(buf,length,buf.length-length);
+                require(n>0 || z.finished(),Fault.PATCH);
+                length+=n;
+            }
+            require(z.getRemaining()==0,Fault.PATCH);
+        } catch (DataFormatException e) { throw new Invalid(Fault.PATCH); }
+        finally { z.end(); }
+        int at=0, output=0, count=0;
+        while (at<length) {
+            require(++count<=8192 && at+6<=length,Fault.PATCH);
+            long source=u32(buf,at);
+            int size=u16(buf,at+4);
+            at+=6;
+            require(size>0 && size<=target-output,Fault.PATCH);
+            boolean literal=source==0xffffffffL;
+            boolean copy=dp2 && !literal && (source&0x80000000L)!=0;
+            if (copy) source &= 0x7fffffffL;
+            require(literal || source+size<=capacity,Fault.PATCH);
+            if (!copy) at+=size;
+            output+=size;
+        }
+        require(at==length && output==target,Fault.PATCH);
+    }
+
+    static byte[] start(Plan plan, byte[] hash, boolean fast) {
+        byte[] cmd=new byte[20];
+        cmd[0]=(byte)(plan.mode | (fast?128:0));
+        put(cmd,1,plan.wire.length);
+        System.arraycopy(hash,0,cmd,5,15);
+        return cmd;
+    }
+    static byte[] finishHeader(byte[] hash) {
+        byte[] cmd=new byte[18];
+        cmd[0]=2;
+        System.arraycopy(hash,15,cmd,1,17);
+        return cmd;
+    }
+    static boolean committedReady(Status status,long wireLength) {
+        return status.state==READY && status.error==0 && status.ack==wireLength && status.total==wireLength;
+    }
+    static final class Status {
+        final int state, error, window, payload, slot;
+        final long ack, total, capacity;
+        Status(byte[] p) {
+            require(p.length==20 && p[0]==1 && (p[19]&255)==0xc3,Fault.STATUS);
+            state=p[1]&255; error=p[2]&255; window=p[3]&255;
+            ack=u32(p,4); total=u32(p,8); capacity=u32(p,12);
+            payload=u16(p,16); slot=p[18]&255;
+            require(state<=ERROR && slot<=1 && capacity>0 && ack<=total &&
+                    (state!=RECEIVE || (window>0 && payload>0)),Fault.STATUS);
+        }
+    }
+
+    /** An accepted Android write consumes credit until its *end* is acknowledged. */
+    static final class Window {
+        final byte[] wire;
+        final boolean fast;
+        final ArrayDeque<Integer> ends=new ArrayDeque<>();
+        int sent, ack, sequence, limit, payload;
+        Window(byte[] bytes, boolean ft) { wire=bytes; fast=ft; }
+        void update(Status status,int mtu) {
+            require(status.total==wire.length && status.ack<=sent,Fault.ACK);
+            if (status.ack<ack) return;
+            ack=(int)status.ack;
+            while (!ends.isEmpty() && ends.peek()<=ack) ends.remove();
+            limit=Math.min(status.window,fast?64:32);
+            payload=Math.min(status.payload,Math.min(512,mtu-3)-(fast?1:4));
+            require(payload>0,Fault.STATUS);
+        }
+        byte[] next() {
+            if (sent==wire.length || ends.size()>=limit) return null;
+            int prefix=fast?1:4, n=Math.min(payload,wire.length-sent);
+            byte[] packet=new byte[prefix+n];
+            if (fast) packet[0]=(byte)sequence;
+            else put(packet,0,sent);
+            System.arraycopy(wire,sent,packet,prefix,n);
+            return packet;
+        }
+        void accepted(int length) {
+            sent+=length-(fast?1:4);
+            ends.add(sent);
+            sequence++;
+        }
+    }
+}

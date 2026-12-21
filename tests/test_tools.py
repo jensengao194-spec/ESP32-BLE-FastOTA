@@ -1,0 +1,80 @@
+"""Offline packing tests. Fixtures exercise both layouts and are not bootable."""
+import hashlib
+import struct
+import sys
+import unittest
+from dataclasses import replace
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
+import compress
+import pack
+import package_firmware as factory
+from fastota.image import Capabilities, Image, sidecar, xz_sidecar
+from fastota.sim import example
+
+
+def partition_blob(dedicated):
+    data = b"".join(struct.pack("<HBBII16sI", 0x50AA, tp, sub, off, length, name.encode(), 0)
+                    for name, tp, sub, off, length in factory.layout(dedicated))
+    record = b"\xeb\xeb" + b"\xff" * 14 + hashlib.md5(data, usedforsecurity=False).digest()
+    return (data + record).ljust(3072, b"\xff")
+
+
+def fixture_image():
+    data = bytearray(example("1.1"))
+    data[3] = 0x2F
+    data[-32:] = hashlib.sha256(data[:-32]).digest()
+    return bytes(data)
+
+
+class ToolTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.old = Image.parse(example("1.0"))
+        cls.new = Image.parse(fixture_image())
+        cls.caps = Capabilities(cls.new.product, 0x1F0000, b"FT01", True, cls.old.data[-32:], True, True)
+
+    def test_layout_swap_and_corrupt_table(self):
+        for test in (True, False):
+            data = partition_blob(test)
+            factory.table_check(data, test)
+            with self.assertRaises(ValueError):
+                factory.table_check(data, not test)
+            for offset in (2, 100, len(factory.layout(test)) * 32 + 19, 2999):
+                bad = bytearray(data)
+                bad[offset] ^= 0x20
+                with self.assertRaises(ValueError):
+                    factory.table_check(bad, test)
+
+    def test_project_and_slot_are_independent(self):
+        app = self.new.data
+        self.assertEqual(factory.check_app(app, "fastota_demo", len(app)), self.new)
+        for name, size in (("fastota_app", len(app)), ("fastota_demo", len(app) - 1),
+                           ("fastota_fbl", 0x60000)):
+            with self.assertRaises(ValueError):
+                factory.check_app(app, name, size)
+
+    def test_delta_roundtrip(self):
+        for compact in (False, True):
+            blob = pack.build(self.old, self.new, compact, "linear")
+            wire = sidecar(blob, self.new, self.caps)
+            self.assertEqual(wire.name, "DP02" if compact else "DP01")
+            self.assertLess(len(wire.data), 4096)
+            with self.assertRaises(ValueError):
+                sidecar(blob, self.new, replace(self.caps, base=bytes(32)))
+            with self.assertRaises(ValueError):
+                pack.build(self.old, replace(self.new, product="fastota_app"), compact)
+
+    def test_xz_roundtrip(self):
+        fast = compress.encode(self.new)
+        best = compress.encode(self.new, best=True)
+        self.assertLessEqual(len(best), len(fast))
+        for fxz in (fast, best):
+            self.assertEqual(xz_sidecar(fxz, self.new, self.caps).code, 10)
+            with self.assertRaises(ValueError):
+                xz_sidecar(fxz, self.old, self.caps)
+
+
+if __name__ == "__main__":
+    unittest.main()

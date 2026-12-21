@@ -1,0 +1,11 @@
+# Licensing and distribution
+
+Original FastOTA code, documentation, and artwork use the [custom MIT-NC license](LICENSE). The identifying string is `LicenseRef-MIT-NC`. This is a source-available license for non-commercial use. The non-commercial condition falls outside [section 6 of the Open Source Definition](https://opensource.org/osd). No OSI or SPDX approval is implied. For commercial permission, contact the copyright holders through the project's GitHub profile.
+
+## Third-party code and binaries
+
+* The embedded [XZ Embedded subset](firmware/components/fastota/xz/README.md) is distributed under [0BSD](firmware/components/fastota/xz/COPYING). That directory documents the decoder modifications and the upstream commit. The restriction on original FastOTA code does not apply to the upstream materials.
+* Firmware builds use [ESP-IDF](https://github.com/espressif/esp-idf/tree/v6.0.2) and Espressif's ESP32-C3 libraries. Their components and binary libraries retain their individual licenses. See [Espressif's licensing information](https://github.com/espressif/esp-idf/blob/v6.0.2/LICENSE) and the component notices included in the firmware distribution. Firmware binaries target Espressif hardware.
+* The desktop client uses Python, [Bleak](https://github.com/hbldh/bleak), optional [Qt for Python](https://doc.qt.io/qtforpython-6/licenses.html), and [PyInstaller](https://pyinstaller.org/en/stable/license.html) for packaging. Qt/PySide and Shiboken shared libraries are independently replaceable. See [desktop notices](clients/desktop/licenses/NOTICE.txt), [LGPLv3](clients/desktop/licenses/lgpl-3.0.txt), [GPLv3](clients/desktop/licenses/gpl-3.0.txt), and bundled package metadata. Rights to replace libraries and debug such modifications are preserved.
+* The Apple sender links the operating system's CoreBluetooth, CryptoKit and zlib. The Android sender uses Android framework APIs. No platform SDK or signing key is distributed here.
+* The optional [bsdiff4](https://github.com/ilanschnell/bsdiff4) encoder runs only on the packaging host. The default linear delta builder needs only Python. Synthetic benchmark images containing third-party RISC-V code are generated locally. They are excluded from distributions.

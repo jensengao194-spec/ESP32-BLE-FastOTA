@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>CFBundleIdentifier</key><string>org.fastota.sender</string>
+<key>CFBundleIconFile</key><string>FastOTA.icns</string>
+<key>CFBundleName</key><string>FastOTA</string>
+<key>CFBundleExecutable</key><string>FastOTA</string>
+<key>CFBundlePackageType</key><string>APPL</string>
+<key>CFBundleShortVersionString</key><string>1.0.0</string>
+<key>CFBundleVersion</key><string>1</string>
+<key>CFBundleDevelopmentRegion</key><string>en</string>
+<key>CFBundleLocalizations</key><array><string>en</string><string>zh-Hans</string></array>
+<key>LSMinimumSystemVersion</key><string>13.0</string>
+<key>NSBluetoothAlwaysUsageDescription</key><string>Discover and update your selected FastOTA board over Bluetooth. 通过蓝牙搜索并更新选中的开发板。</string>
+<key>NSBluetoothPeripheralUsageDescription</key><string>Connect to the selected FastOTA board. 连接选中的开发板。</string>
+<key>NSHighResolutionCapable</key><true/>
+</dict></plist>

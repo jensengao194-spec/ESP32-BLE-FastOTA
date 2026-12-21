@@ -1,0 +1,72 @@
+# FastOTA 接入与 FBL 操作手册
+
+[English](installation.md) · [协议](protocol.md) · [实测与复现](benchmarks.md)
+
+FBL 是负责蓝牙升级的固件加载程序。ESP32-C3 仍由 ROM 和 ESP-IDF 二级引导程序启动。应用包、压缩包和差分包全部走 BLE。USB 用于首次安装、查看板端摘要、供电和有线救援。
+
+## 先按应用大小选分区
+
+示例面向 4 MiB Flash 的 ESP32-C3，DIO 80 MHz，使用 USB Serial/JTAG 控制台。发布版要求芯片修订版 v0.3 或以上。先核实芯片版本、Flash 和引脚。换板时同步修改按键配置和硬件接线。
+
+| 配置 | 单个 A/B 应用槽 | A / B 起始地址 | FBL 位置 | 接收的项目名 |
+|---|---:|---|---|---|
+| embedded | 1,984 KiB | `0x10000` / `0x200000` | 每个应用都带完整接收端 | `fastota_demo` |
+| minimal | 1,984 KiB | 同上 | 每个应用带精简接收端 | `fastota_demo` |
+| fbl | 1,792 KiB | `0x10000` / `0x1d0000` | `0x390000` 起的 384 KiB TEST 分区 | `fastota_app` |
+
+1,894 KiB 镜像请选择前两种。独立 FBL 能让业务应用省掉整套蓝牙栈，但同一颗 4 MiB Flash 要给它留出空间。两种布局的 `otadata` 都从 `0x3f0000` 开始。接收端直接写非运行槽，无需压缩包暂存分区。
+
+内嵌版所有后续应用都要保留升级入口。minimal 支持 RAW、ZL01、DP01、DP02，删去 XZ01 和 RV01。它和 embedded 可以互相更新，重启后以新版本能力为准。独立模式仅通过蓝牙更新业务应用，禁止把加载器本身当应用发送。不能用普通 OTA 改分区布局。
+
+## 首次有线安装
+
+可先在源码根目录执行 `python3 tools/verify_firmware.py FastOTA-C3-embedded.zip`，按实际包名修改参数。工具离线检查烧录地址、分区、应用身份、校验值、解压结果和文件清单。它不能单独证明下载来源。
+
+1. 从[发布页](https://github.com/jensengao194-spec/ESP32-BLE-FastOTA/releases/latest)取一个 `FastOTA-C3-配置名.zip`。在独立目录解压，核对 `SHA256SUMS` 和 `factory/layout.json`。只在匹配的开发板上试用。已有安全启动、Flash 加密、特殊分区或重要数据的产品，先做专门迁移方案。
+2. 确认 USB 救援可用。有旧内容先完整备份并校验，备份只保存在本地。下方使用 esptool v5，`PORT` 替换为实际串口。示例为 4 MiB Flash。
+
+```sh
+python -m esptool --chip esp32c3 -p PORT flash-id
+python -m esptool --chip esp32c3 -p PORT read-flash 0 0x400000 original.flash
+python -m esptool --chip esp32c3 -p PORT verify-flash 0 original.flash
+```
+
+3. 确认要重新安装后，在这套包的 **factory** 目录执行下方命令。它会覆盖引导程序、分区表、A 槽和选槽数据，独立版还会写 TEST。禁止混用不同包的文件。不要直接在独立 FBL 工程执行 `idf.py flash`，加载器会被放到错误的位置。
+
+```sh
+python -m esptool --chip esp32c3 -p PORT write-flash "@flash_args"
+```
+
+4. 松开所有按键，重新上电，打开 115200 的 USB Serial/JTAG 控制台。正常运行时示例不启动蓝牙。进入维护模式后才会广播。
+
+## 怎样切到 FBL
+
+**内嵌版或精简版**　先让应用正常启动，再按住 BOOT（GPIO9 拉低）至少 1.2 秒，松开后自动软复位进入维护。复位期间不要按住 BOOT，否则可能进入 ROM 下载模式。也可以在自己的维护菜单里调用 `fastota_request_restart()`，下次启动用 `fastota_take_request()` 一次性读取请求，完成待确认的首次启动检查后再进入维护。入口见 [main.c](../firmware/main/main.c)。
+
+**独立版**　首次安装须使用同一套包里的 TEST 引导程序。先将 GPIO3 拉低，再复位。释放 RESET 后继续拉低 GPIO3 至少 2 秒，再松开 GPIO3。要回到业务应用，保持 GPIO3 高电平复位。GPIO9 仍是升级确认键。参见[独立分区表](../firmware/partitions.fbl.csv)和[业务应用示例](../examples/application)。
+
+## 更新与验证
+
+1. 用上位机搜索 `FastOTA-C3`，按标识确认开发板。系统可能暂时显示缓存的旧名称，例如 `nimble`。请按服务和设备标识核对，确认前再比对摘要。选 `ota/` 里的完整目标应用 `.bin`。需要时附加配套的 `.fxz`、`.dp2` 或 `.dp`。不要发送整片 Flash、引导程序、分区表或 `fastota_fbl.bin`。
+2. 点击开始。板端打印 `FastOTA CONFIRM` 后，核对可信上位机和板端显示的 **16 位十六进制摘要**。一致时先松开 GPIO9，然后重新短按约 0.2 秒并松开。一直按住不会自动同意。摘要不一致时中止操作。
+3. 提交前可长按 GPIO9 约 1.2 秒取消。确认等候上限 120 秒，接收连续 30 秒没数据会中止。空闲或报错两分钟后自动退回应用。中断后重新确认并从头发送，板端会重新比较已写的扇区。
+4. `READY` 表示已完成写入、独立回读校验和选槽。此时可立即请求重启，或等 8 秒自动重启。首次运行自检通过后，控制台才会打印 `FastOTA VALID`。若在提交瞬间掉线，先查实际启动槽和版本。试启动未确认就再次复位会触发回退。
+
+## 制包与集成
+
+激活 [ESP-IDF v6.0.2](https://github.com/espressif/esp-idf/releases/tag/v6.0.2) 的 C3 环境，在仓库根目录运行。最后两行以手中的新旧版本为例。
+
+```sh
+python3 tools/build_firmware.py all
+python3 tools/package_firmware.py
+python3 tools/compress.py --best new.bin
+python3 tools/pack.py old.bin new.bin --format both
+```
+
+`dist/` 中有三套通用安装包。建议发版时提前做好压缩和差分。`.fxz` 随新版提供，每个可升级旧版本各做一份 `.dp2`，需要兼容 DP01 时再带 `.dp`。仅使用 Python 标准库就能做线性差分。可选安装 `bsdiff4==1.4.4`，工具会多尝试一种能匹配代码位置变化的方法并选择较小结果。
+
+仅在芯片、Flash 修订和引导程序均已验证的硬件上考虑 `python3 tools/build_firmware.py embedded --xmc-d`。该选项启用 Flash 自动挂起与 MTU 498。实测板 JEDEC 为 `46 40 16`。不要对 XMC-C 强制开启挂起，也不要把这个可选构建混进通用包。每个硬件版本都需要重新测断连、复位和回滚。参见 [ESP-IDF Flash 驱动](https://github.com/espressif/esp-idf/blob/v6.0.2/components/spi_flash/spi_flash_chip_generic.c)。
+
+产品集成可直接使用 [fastota 组件](../firmware/components/fastota)。先将业务输出切入安全状态，停掉其他蓝牙使用者，按配置初始化 NVS。单独的维护任务调用一次 `fastota_start()`，频繁执行 `fastota_poll()`。从 `fastota_snapshot()` 读取摘要显示给用户，收到新的实体确认后，将同一份 32 字节摘要交给 `fastota_approve()`。在引导程序和应用同时启用回滚，将[演示自检](../firmware/common/fastota_health.h)替换为带超时的实际板级自检。
+
+示例默认无需配对。SHA-256 能检查数据完整性，无法证明发布者身份。只接受来自可信发布渠道的镜像。需要固件签名、防降级或 Flash 加密的产品还要单独接入安全启动、密钥和签名流程，并验证兼容性。参见 [ESP-IDF OTA 文档](https://docs.espressif.com/projects/esp-idf/en/v6.0.2/esp32c3/api-reference/system/ota.html)。

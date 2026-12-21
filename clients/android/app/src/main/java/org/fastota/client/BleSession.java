@@ -1,0 +1,337 @@
+package org.fastota.client;
+
+import android.annotation.SuppressLint;
+import android.bluetooth.*;
+import android.content.Context;
+import android.os.Build;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.SystemClock;
+
+import java.util.Arrays;
+import java.util.UUID;
+
+import static org.fastota.client.Protocol.*;
+
+/** One GATT, serialized on the main looper. A closed instance is never reused. */
+@SuppressLint("MissingPermission")
+@SuppressWarnings("deprecation")
+final class BleSession extends BluetoothGattCallback {
+    interface Listener {
+        void changed();
+        void stopped(int message, int code);
+    }
+    enum Phase { CONNECTING, AVAILABLE, SUBMITTING, AUTHORIZING, PREPARING, SENDING, CHECKING, SELECTED, CANCELING, RESETTING }
+    private enum Op { NONE, CONNECT, DISCOVER, MTU, SUBSCRIBE, READ, FIRST, SECOND, DATA, POLL, COMMIT, CANCEL, RESET }
+    static UUID uuid(int n) {
+        return UUID.fromString("fbb1000"+Integer.toHexString(n)+"-29dc-4d46-b1f4-6c527632b45d");
+    }
+    private static final UUID CCC=UUID.fromString("00002902-0000-1000-8000-00805f9b34fb");
+    private static final int[] READS={4,11,5,6,9,10,14};
+    private final Listener listener;
+    private final Handler handler=new Handler(Looper.getMainLooper());
+    private BluetoothGatt gatt;
+    private BluetoothGattService service;
+    private BluetoothGattCharacteristic control,data,status;
+    private int index, writeType;
+    private Op op=Op.NONE;
+    private long opSince,deadline,lastProgress,lastPoll,lastRender;
+    private boolean request2M;
+    private boolean secondNeeded,headerDone;
+    private byte[] tail;
+    Phase phase=Phase.CONNECTING;
+    String product;
+    boolean fast,zlib,compact,xz;
+    int mtu=23,txPhy,rxPhy,interval,dle;
+    long capacity,started,ended;
+    int slot;
+    byte[] base;
+    Window flow;
+
+    BleSession(Listener listener) { this.listener=listener; }
+    private static long now() { return SystemClock.elapsedRealtime(); }
+    private void pending(Op operation) { op=operation; opSince=now(); }
+    private static void check(boolean accepted) {
+        if (!accepted) throw new IllegalStateException("GATT rejected");
+    }
+    private void safely(Runnable action) {
+        try { action.run(); }
+        catch (Invalid e) { stop(R.string.bad_status,0); }
+        catch (SecurityException e) { stop(R.string.permission,0); }
+        catch (RuntimeException e) { stop(R.string.gatt_error,0); }
+    }
+    void connect(Context context, BluetoothDevice device, boolean phy2) {
+        safely(()->{
+            pending(Op.CONNECT);
+            request2M=phy2;
+            gatt=device.connectGatt(context,false,this,BluetoothDevice.TRANSPORT_LE,
+                    BluetoothDevice.PHY_LE_1M_MASK | (phy2?BluetoothDevice.PHY_LE_2M_MASK:0),handler);
+            check(gatt!=null);
+            handler.postDelayed(tick,250);
+        });
+    }
+    void close() {
+        handler.removeCallbacks(tick);
+        BluetoothGatt old=gatt;
+        gatt=null;
+        if (old!=null) {
+            try { old.disconnect(); } catch (RuntimeException ignored) {}
+            try { old.close(); } catch (RuntimeException ignored) {}
+        }
+    }
+    private void stop(int message,int code) {
+        if (message!=R.string.reset_sent && (phase==Phase.SELECTED || phase==Phase.RESETTING)) message=R.string.after_ready;
+        close();
+        listener.stopped(message,code);
+    }
+    private final Runnable tick=new Runnable() {
+        @Override public void run() {
+            if (gatt==null) return;
+            long t=now();
+            if ((op!=Op.NONE && t-opSince>(op==Op.CONNECT?20000:10000)) ||
+                    (waiting() && t>=deadline) || (phase==Phase.SENDING && t-lastProgress>=20000)) {
+                stop(R.string.timeout,0);
+                return;
+            }
+            safely(BleSession.this::pump);
+            if (gatt!=null) handler.postDelayed(this,250);
+        }
+    };
+    private boolean waiting() {
+        return phase==Phase.SUBMITTING || phase==Phase.AUTHORIZING || phase==Phase.PREPARING || phase==Phase.CHECKING;
+    }
+    @Override public void onConnectionStateChange(BluetoothGatt g,int result,int state) {
+        if (g!=gatt) return;
+        if (result!=0 || state==BluetoothProfile.STATE_DISCONNECTED) {
+            stop(R.string.disconnected,result);
+        } else if (state==BluetoothProfile.STATE_CONNECTED && op==Op.CONNECT) safely(()->{
+            g.requestConnectionPriority(BluetoothGatt.CONNECTION_PRIORITY_HIGH);
+            if (request2M) try {
+                g.setPreferredPhy(BluetoothDevice.PHY_LE_2M_MASK,BluetoothDevice.PHY_LE_2M_MASK,
+                        BluetoothDevice.PHY_OPTION_NO_PREFERRED);
+            } catch (UnsupportedOperationException ignored) { /* 1M remains usable. */ }
+            pending(Op.DISCOVER);
+            check(g.discoverServices());
+        });
+    }
+    @Override public void onServicesDiscovered(BluetoothGatt g,int result) {
+        if (g!=gatt || op!=Op.DISCOVER) return;
+        safely(()->{
+            check(result==0);
+            service=g.getService(uuid(1));
+            check(service!=null);
+            control=service.getCharacteristic(uuid(2));
+            data=service.getCharacteristic(uuid(3));
+            status=service.getCharacteristic(uuid(4));
+            check(control!=null && data!=null && status!=null && service.getCharacteristic(uuid(11))!=null);
+            writeType=(data.getProperties()&BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE)!=0
+                    ? BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE : BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT;
+            pending(Op.MTU);
+            if (!g.requestMtu(247)) subscribe();
+        });
+    }
+    @Override public void onMtuChanged(BluetoothGatt g,int value,int result) {
+        if (g!=gatt) return;
+        if (result==0 && value>=23) mtu=value;
+        if (op==Op.MTU) safely(this::subscribe);
+    }
+    private void subscribe() {
+        check(gatt.setCharacteristicNotification(status,true));
+        BluetoothGattDescriptor d=status.getDescriptor(CCC);
+        check(d!=null);
+        pending(Op.SUBSCRIBE);
+        byte[] enable=BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE;
+        if (Build.VERSION.SDK_INT>=33) check(gatt.writeDescriptor(d,enable)==BluetoothStatusCodes.SUCCESS);
+        else check(d.setValue(enable) && gatt.writeDescriptor(d));
+    }
+    @Override public void onDescriptorWrite(BluetoothGatt g,BluetoothGattDescriptor d,int result) {
+        if (g!=gatt || op!=Op.SUBSCRIBE || !CCC.equals(d.getUuid())) return;
+        if (result!=0) stop(R.string.gatt_error,result);
+        else safely(this::readNext);
+    }
+    private void readNext() {
+        while (index<READS.length) {
+            BluetoothGattCharacteristic c=service.getCharacteristic(uuid(READS[index]));
+            if (c!=null) {
+                pending(Op.READ);
+                if (gatt.readCharacteristic(c)) return;
+            }
+            check(index>=2);
+            index++;
+        }
+        op=Op.NONE;
+        phase=Phase.AVAILABLE;
+        listener.changed();
+    }
+    @Override public void onCharacteristicRead(BluetoothGatt g,BluetoothGattCharacteristic c,int result) {
+        onCharacteristicRead(g,c,c.getValue(),result);
+    }
+    @Override public void onCharacteristicRead(BluetoothGatt g,BluetoothGattCharacteristic c,byte[] value,int result) {
+        if (g!=gatt) return;
+        safely(()->{
+            if (op==Op.POLL && c.getUuid().equals(uuid(4))) {
+                op=Op.NONE;
+                check(result==0);
+                observe(new Status(value));
+                if (gatt!=null) pump();
+            } else if (op==Op.READ && c.getUuid().equals(uuid(READS[index]))) {
+                if (result==0 && value!=null) {
+                    switch (READS[index]) {
+                        case 4 -> {
+                            Status s=new Status(value);
+                            if (s.state!=IDLE && s.state!=ERROR) { stop(R.string.busy,0); return; }
+                            capacity=s.capacity; slot=s.slot;
+                        }
+                        case 11 -> {
+                            product=ascii(value,0,value.length);
+                            require(value.length<=31 && product.matches("[ -~]+"),Fault.PRODUCT);
+                        }
+                        case 5 -> zlib=ascii(value,0,value.length).equals("ZL01");
+                        case 6 -> {
+                            if (value.length==36 && ascii(value,0,4).equals("DP01"))
+                                base=Arrays.copyOfRange(value,4,36);
+                        }
+                        case 9 -> {
+                            fast=value.length==10 && ascii(value,0,4).equals("FT01");
+                            if (fast) {
+                                interval=u16(value,4); txPhy=value[6]&255; rxPhy=value[7]&255; dle=u16(value,8);
+                            }
+                        }
+                        case 10 -> compact=ascii(value,0,value.length).equals("DP02");
+                        case 14 -> xz=ascii(value,0,value.length).equals("XZ01");
+                    }
+                } else check(index>=2);
+                index++;
+                readNext();
+            }
+        });
+    }
+    @Override public void onCharacteristicChanged(BluetoothGatt g,BluetoothGattCharacteristic c,byte[] value) {
+        if (g==gatt && c.getUuid().equals(uuid(4)) && flow!=null)
+            safely(()->{ observe(new Status(value)); if (gatt!=null) pump(); });
+    }
+    @Override public void onCharacteristicChanged(BluetoothGatt g,BluetoothGattCharacteristic c) {
+        onCharacteristicChanged(g,c,c.getValue());
+    }
+    void start(Plan plan,byte[] hash) {
+        if (phase!=Phase.AVAILABLE) return;
+        safely(()->{
+            flow=new Window(plan.wire,fast);
+            tail=finishHeader(hash);
+            phase=Phase.SUBMITTING;
+            deadline=now()+150000;
+            lastPoll=now();
+            write(Op.FIRST,Protocol.start(plan,hash,fast));
+            listener.changed();
+        });
+    }
+    void cancel() {
+        if (!cancelable()) return;
+        phase=Phase.CANCELING;
+        listener.changed();
+        safely(this::pump);
+    }
+    boolean cancelable() {
+        return phase==Phase.SUBMITTING || phase==Phase.AUTHORIZING || phase==Phase.PREPARING || phase==Phase.SENDING;
+    }
+    void reboot() {
+        if (phase!=Phase.SELECTED) return;
+        phase=Phase.RESETTING;
+        listener.changed();
+        safely(this::pump);
+    }
+    private void write(Op operation,byte[] bytes) {
+        BluetoothGattCharacteristic c=operation==Op.DATA?data:control;
+        int type=operation==Op.DATA?writeType:BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT;
+        pending(operation);
+        if (Build.VERSION.SDK_INT>=33) check(gatt.writeCharacteristic(c,bytes,type)==BluetoothStatusCodes.SUCCESS);
+        else {
+            c.setWriteType(type);
+            check(c.setValue(bytes) && gatt.writeCharacteristic(c));
+        }
+        if (operation==Op.DATA) flow.accepted(bytes.length);
+    }
+    @Override public void onCharacteristicWrite(BluetoothGatt g,BluetoothGattCharacteristic c,int result) {
+        if (g!=gatt) return;
+        if (result!=0) { stop(R.string.gatt_error,result); return; }
+        safely(()->{
+            check(c.getUuid().equals(uuid(op==Op.DATA?3:2)));
+            switch (op) {
+                case FIRST -> secondNeeded=true;
+                case SECOND -> headerDone=true;
+                case CANCEL -> { stop(R.string.canceled,0); return; }
+                case RESET -> { stop(R.string.reset_sent,0); return; }
+                case COMMIT, DATA -> { /* Local completion only. ACK comes from Status. */ }
+                default -> throw new IllegalStateException();
+            }
+            op=Op.NONE;
+            pump();
+        });
+    }
+    private void observe(Status s) {
+        if (phase==Phase.SELECTED || phase==Phase.RESETTING || phase==Phase.CANCELING) return;
+        if (s.state==ERROR || s.error!=0) { stop(R.string.board_error,s.error); return; }
+        require(s.capacity==capacity && s.slot==slot,Fault.STATUS);
+        if (s.state==CONFIRM && phase==Phase.SUBMITTING) {
+            require(headerDone || op==Op.SECOND,Fault.STATUS);
+            phase=Phase.AUTHORIZING;
+            listener.changed();
+        }
+        if (s.state==PREPARE && (phase==Phase.SUBMITTING || phase==Phase.AUTHORIZING)) {
+            phase=Phase.PREPARING;
+            listener.changed();
+        }
+        if (s.state==RECEIVE && phase!=Phase.CHECKING) {
+            require(headerDone || op==Op.SECOND,Fault.STATUS);
+            boolean first=phase!=Phase.SENDING;
+            int previous=flow.ack;
+            flow.update(s,mtu);
+            if (first) {
+                phase=Phase.SENDING;
+                started=now();
+            }
+            if (first || previous!=flow.ack) lastProgress=now();
+            if (first || now()-lastRender>=150) {
+                lastRender=now();
+                listener.changed();
+            }
+        }
+        if (s.state==READY) {
+            require(phase==Phase.CHECKING && committedReady(s,flow.wire.length),Fault.STATUS);
+            phase=Phase.SELECTED;
+            listener.changed();
+        }
+    }
+    // Even WRITE_TYPE_NO_RESPONSE has local Android completion/backpressure.
+    // Never retry an uncertain write, and never overlap a poll with another operation.
+    private void pump() {
+        if (gatt==null || op!=Op.NONE || flow==null) return;
+        if (phase==Phase.CANCELING) { write(Op.CANCEL,new byte[]{4}); return; }
+        if (phase==Phase.RESETTING) { write(Op.RESET,new byte[]{5}); return; }
+        if (phase==Phase.SELECTED) return;
+        if (secondNeeded) {
+            secondNeeded=false;
+            write(Op.SECOND,tail);
+            return;
+        }
+        if (!headerDone) return;
+        if (phase==Phase.SENDING && flow.ack==flow.wire.length) {
+            ended=now();
+            phase=Phase.CHECKING;
+            deadline=ended+30000;
+            write(Op.COMMIT,new byte[]{3});
+            listener.changed();
+            return;
+        }
+        if (now()-lastPoll>=850 && (waiting() || now()-lastProgress>=850)) {
+            lastPoll=now();
+            pending(Op.POLL);
+            check(gatt.readCharacteristic(status));
+            return;
+        }
+        if (phase==Phase.SENDING) {
+            byte[] packet=flow.next();
+            if (packet!=null) write(Op.DATA,packet);
+        }
+    }
+}

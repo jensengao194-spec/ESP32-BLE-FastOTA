@@ -1,0 +1,61 @@
+// !$*UTF8*$!
+{
+    archiveVersion = 1;
+    classes = {};
+    objectVersion = 56;
+    objects = {
+        A10000000000000000000001 = {isa = PBXProject;
+            attributes = { BuildIndependentTargetsInParallel = YES; LastSwiftUpdateCheck = 1500; LastUpgradeCheck = 1500; };
+            buildConfigurationList = A10000000000000000000002;
+            compatibilityVersion = "Xcode 14.0";
+            developmentRegion = en;
+            hasScannedForEncodings = 0;
+            knownRegions = (en, "zh-Hans", Base);
+            mainGroup = A10000000000000000000003;
+            productRefGroup = A10000000000000000000004;
+            projectDirPath = "";
+            projectRoot = "";
+            targets = (A10000000000000000000005,);
+        };
+        A10000000000000000000002 = {isa = XCConfigurationList; buildConfigurations = (A10000000000000000000006,A10000000000000000000007,); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; };
+        A10000000000000000000003 = {isa = PBXGroup; children = (A10000000000000000000022,A10000000000000000000019,A10000000000000000000011,A10000000000000000000012,A10000000000000000000013,A10000000000000000000004,); sourceTree = "<group>"; };
+        A10000000000000000000004 = {isa = PBXGroup; children = (A10000000000000000000008,); name = Products; sourceTree = "<group>"; };
+        A10000000000000000000005 = {isa = PBXNativeTarget;
+            buildConfigurationList = A10000000000000000000009;
+            buildPhases = (A10000000000000000000010,A10000000000000000000020,A10000000000000000000021,);
+            buildRules = ();
+            dependencies = ();
+            name = FastOTA;
+            productName = FastOTA;
+            productReference = A10000000000000000000008;
+            productType = "com.apple.product-type.application";
+        };
+        A10000000000000000000006 = {isa = XCBuildConfiguration; buildSettings = {
+            CLANG_ENABLE_MODULES = YES; SDKROOT = iphoneos; IPHONEOS_DEPLOYMENT_TARGET = 16.0;
+            SWIFT_VERSION = 5.0; SWIFT_OPTIMIZATION_LEVEL = "-Onone"; SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
+            ENABLE_TESTABILITY = YES; DEBUG_INFORMATION_FORMAT = dwarf;
+        }; name = Debug; };
+        A10000000000000000000007 = {isa = XCBuildConfiguration; buildSettings = {
+            CLANG_ENABLE_MODULES = YES; SDKROOT = iphoneos; IPHONEOS_DEPLOYMENT_TARGET = 16.0;
+            SWIFT_VERSION = 5.0; SWIFT_COMPILATION_MODE = wholemodule; SWIFT_OPTIMIZATION_LEVEL = "-O";
+            DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym"; VALIDATE_PRODUCT = YES;
+        }; name = Release; };
+        A10000000000000000000008 = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = FastOTA.app; sourceTree = BUILT_PRODUCTS_DIR; };
+        A10000000000000000000009 = {isa = XCConfigurationList; buildConfigurations = (A10000000000000000000017,A10000000000000000000018,); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; };
+        A10000000000000000000010 = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (A10000000000000000000014,A10000000000000000000015,A10000000000000000000016,); runOnlyForDeploymentPostprocessing = 0; };
+        A10000000000000000000011 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/FastOTAKit/Engine.swift; sourceTree = "<group>"; };
+        A10000000000000000000012 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/FastOTAKit/Protocol.swift; sourceTree = "<group>"; };
+        A10000000000000000000013 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/Desktop/App.swift; sourceTree = "<group>"; };
+        A10000000000000000000014 = {isa = PBXBuildFile; fileRef = A10000000000000000000011; };
+        A10000000000000000000015 = {isa = PBXBuildFile; fileRef = A10000000000000000000012; };
+        A10000000000000000000016 = {isa = PBXBuildFile; fileRef = A10000000000000000000013; };
+        A10000000000000000000017 = {isa = XCBuildConfiguration; baseConfigurationReference = A10000000000000000000019; buildSettings = {}; name = Debug; };
+        A10000000000000000000018 = {isa = XCBuildConfiguration; baseConfigurationReference = A10000000000000000000019; buildSettings = {}; name = Release; };
+        A10000000000000000000019 = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = iOS.xcconfig; sourceTree = SOURCE_ROOT; };
+        A10000000000000000000020 = {isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
+        A10000000000000000000021 = {isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (A10000000000000000000023,); runOnlyForDeploymentPostprocessing = 0; };
+        A10000000000000000000022 = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
+        A10000000000000000000023 = {isa = PBXBuildFile; fileRef = A10000000000000000000022; };
+    };
+    rootObject = A10000000000000000000001;
+}

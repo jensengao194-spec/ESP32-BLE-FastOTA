@@ -1,0 +1,80 @@
+<resources>
+    <string name="tag">ESP32-C3  /  BLE firmware update</string>
+    <string name="device">Device</string>
+    <string name="device_hint">Select a nearby FastOTA board.</string>
+    <string name="scan">Scan</string>
+    <string name="scanning">Scanning…</string>
+    <string name="stop">Stop</string>
+    <string name="disconnect">Disconnect</string>
+    <string name="connecting">Connecting and reading capabilities…</string>
+    <string name="no_device">No FastOTA board found. Check power and advertising, then scan again.</string>
+    <string name="unsupported">Bluetooth LE is unavailable on this device.</string>
+    <string name="permission">Bluetooth access required. Grant permission in App info and retry.</string>
+    <string name="location">Android 8–11 needs location permission and Location enabled to scan for BLE devices.</string>
+    <string name="settings">Settings</string>
+    <string name="enable">Enable Bluetooth, then scan again.</string>
+    <string name="scan_failed">Scan failed. Please wait a moment and retry.</string>
+    <string name="firmware">Firmware</string>
+    <string name="bin">Choose .bin</string>
+    <string name="replace">Change .bin</string>
+    <string name="bin_hint">Use a complete ESP-IDF app image with an embedded SHA-256.</string>
+    <string name="patch">Add sidecar</string>
+    <string name="optional">Optional DP01 / DP02 / .fxz sidecar</string>
+    <string name="selection_label">Transfer selection</string>
+    <string-array name="transfer_modes">
+        <item>Automatic</item>
+        <item>Full image only</item>
+        <item>Delta only</item>
+    </string-array>
+    <string name="remove">Remove</string>
+    <string name="reading">Checking files and preparing encodings…</string>
+    <string name="read_error">Cannot open this file. Select a readable file up to 8 MiB.</string>
+    <string name="image">Invalid ESP32-C3 image. Check segments, app descriptor and appended hash format.</string>
+    <string name="checksum">ESP image XOR checksum mismatch.</string>
+    <string name="hash">SHA-256 mismatch.</string>
+    <string name="product">Project name does not match the board.</string>
+    <string name="size">Invalid target size or insufficient slot capacity.</string>
+    <string name="patch_bad">Invalid delta structure, bounds or zlib stream.</string>
+    <string name="xz_bad">Invalid XZ sidecar layout, filter or CRC metadata.</string>
+    <string name="base">Running image hash unavailable or different.</string>
+    <string name="codec">This board does not support the sidecar format.</string>
+    <string name="larger">Sidecar is no smaller than the shortest full transfer.</string>
+    <string name="delta_missing">Delta-only mode needs a valid DP01 or DP02 sidecar.</string>
+    <string name="delta_mode">Full-image XZ sidecars are not accepted in delta-only mode.</string>
+    <string name="fallback">Sidecar skipped. %1$s Using %2$s.</string>
+    <string name="bad_status">Unexpected device status or ACK. Reconnect and start over.</string>
+    <string name="gatt_error">Bluetooth operation failed. Reconnect and start over.</string>
+    <string name="disconnected">Disconnected before READY. Result unknown. Check the board before retrying.</string>
+    <string name="timeout">Device timed out. Check board state and reconnect.</string>
+    <string name="busy">Board is busy or awaiting reboot. Check the board and reconnect.</string>
+    <string name="board_error">Board error</string>
+    <string name="errors">Unknown,Protocol,Length,Canceled or disconnected,Flash,SHA-256,Invalid image,Resources,Boot selection</string>
+    <string name="canceled">Cancel command acknowledged. Reconnect to start over.</string>
+    <string name="after_ready">READY received before disconnect. First boot remains unverified.</string>
+    <string name="reset_sent">Reboot request acknowledged. Check first boot on the board.</string>
+    <string name="transfer">Transfer</string>
+    <string name="idle">Connect a board and choose a firmware image.</string>
+    <string name="raw">Raw</string>
+    <string name="start">Start update</string>
+    <string name="cancel">Cancel update</string>
+    <string name="canceling">Canceling…</string>
+    <string name="confirm">Compare the digest below with the board and press its physical button once. Keep this screen open.</string>
+    <string name="prepare">Preparing the inactive slot…</string>
+    <string name="sending">Sending · confirmed by board</string>
+    <string name="verifying">Verifying the written image. Wait for READY…</string>
+    <string name="selected">READY · Verified and selected for boot. Automatic reboot in about 8 s. First boot is unverified.</string>
+    <string name="reboot">Reboot now</string>
+    <string name="resetting">Requesting reboot…</string>
+    <string name="slot">Running slot %1$d  ·  %2$s per slot</string>
+    <string name="route">%1$s  ·  %2$s  ·  %3$s</string>
+    <string name="mode_auto">Automatic</string>
+    <string name="mode_full">Full image only</string>
+    <string name="mode_delta">Delta only</string>
+    <string name="choose_device">Select a board to check project and slot size.</string>
+    <string name="choose_bin">Choose a complete .bin to continue.</string>
+    <string name="ready_tip">Check the target digest. You will need the button on your board.</string>
+    <string name="keep">Keep this screen open during transfer. Disconnecting interrupts the session.</string>
+    <string name="submit">Sending the target digest. Wait for the board to request confirmation…</string>
+    <string name="app_name" translatable="false">FastOTA</string>
+    <string name="signal" translatable="false">%1$s   %2$d dBm</string>
+</resources>

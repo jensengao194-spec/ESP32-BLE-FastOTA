@@ -1,0 +1,34 @@
+menu "FastOTA"
+config FASTOTA_NAME
+    string "BLE advertising name"
+    default "FastOTA-C3"
+config FASTOTA_REVERSE
+    bool "Offer RV01 reverse connection for Apple hosts"
+    depends on BT_NIMBLE_ROLE_CENTRAL && BT_NIMBLE_ROLE_OBSERVER && BT_NIMBLE_GATT_CLIENT
+    default y
+    help
+        An explicitly selected client can request a short-lived rendezvous.
+        The C3 negotiates the radio schedule. GATT roles remain unchanged.
+config FASTOTA_XZ
+    bool "Receive XZ01 full images using flash-backed LZMA2 history"
+    default y
+    help
+        Adds an optional XZ Embedded decoder. Disable for a smaller build.
+        ZL01, DP01, DP02 and raw transfers remain available.
+config FASTOTA_FIFO_KIB
+    int "Maximum receive FIFO in KiB for compressed images"
+    range 0 128
+    default 128
+    help
+        Optional staging for uneven compression. Zero uses only the base
+        ring. Delta prefetch is capped at 64 KiB. Low memory reduces
+        prefetch in 16 KiB steps.
+config FASTOTA_DEDICATED
+    bool "Standalone loader in the ESP-IDF TEST partition"
+    depends on BOOTLOADER_APP_TEST
+    default n
+config FASTOTA_TARGET_PROJECT
+    string "Application project accepted by the standalone loader"
+    depends on FASTOTA_DEDICATED
+    default "fastota_app"
+endmenu
