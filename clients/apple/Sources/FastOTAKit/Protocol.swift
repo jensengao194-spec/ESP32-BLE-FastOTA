@@ -214,6 +214,21 @@ public enum XZ01Sidecar {
     }
 }
 
+public enum DeltaSidecar {
+    /// Structural check for a distribution file. Only a connected board can
+    /// establish its active image identity and the actual source length.
+    public static func inspect(_ file: Data, for target: Firmware) throws
+        -> (format: String, wireBytes: Int, baseDigest: String) {
+        guard file.count > 104 else { throw Failure("Truncated delta file", "差分文件不完整") }
+        let base = Data(file.dropFirst(72).prefix(32))
+        let slot = target.product == "fastota_app" ? 0x1c0000 : 0x1f0000
+        let capabilities = Capabilities(product: target.product, compact: true, base: base)
+        let plan = try Transfer(target, deltaSidecar: file, xzSidecar: nil, mode: .delta,
+                                caps: capabilities, capacity: slot)
+        return (plan.encoding == .dp02 ? "DP02" : "DP01", plan.wire.count, base.hex)
+    }
+}
+
 public enum Mode: String, CaseIterable, Identifiable {
     case auto, raw, full, delta
     public var id: String { rawValue }

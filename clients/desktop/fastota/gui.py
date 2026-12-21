@@ -26,7 +26,7 @@ from PySide6.QtWidgets import (
 
 from .engine import Session
 from .image import Image
-from .transport import connect, discover
+from .transport import check_backend, connect, discover
 
 STYLE = """
 QWidget {background:#f3f6fa; color:#18253d; font-size:14px;}
@@ -456,6 +456,16 @@ def main():
     )
     window.show()
     if smoke:
+        if "--check-backend" in sys.argv:
+            check_backend()
+        if "--snapshot" in sys.argv:
+            index = sys.argv.index("--snapshot") + 1
+            if index >= len(sys.argv):
+                return 2
+            path = Path(sys.argv[index])
+            app.processEvents()
+            if path.exists() or path.suffix != ".png" or not window.grab().save(str(path), "PNG"):
+                return 1
         window.start.click()
         if window.job is None:
             return 1

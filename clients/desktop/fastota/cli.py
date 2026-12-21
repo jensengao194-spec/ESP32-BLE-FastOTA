@@ -5,7 +5,7 @@ from pathlib import Path
 
 from .engine import Session
 from .image import Image
-from .transport import connect, discover
+from .transport import check_backend, connect, discover
 
 
 def report(event, *, simulated=False, **details):
@@ -49,6 +49,9 @@ def main():
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(errors="backslashreplace")
     parser = argparse.ArgumentParser(description="ESP32-C3 FastOTA over BLE")
+    parser.add_argument(
+        "--check-backend", action="store_true", help="check the native BLE imports without scanning"
+    )
     parser.add_argument("--scan", action="store_true", help="list names and device IDs")
     parser.add_argument("--simulate", action="store_true", help="offline reference board")
     parser.add_argument(
@@ -69,6 +72,15 @@ def main():
     parser.add_argument("--yes", action="store_true", help="skip host prompt only")
     parser.add_argument("--reboot", action="store_true", help="request reboot after READY")
     args = parser.parse_args()
+    if args.check_backend:
+        if len(sys.argv) != 2:
+            parser.error("--check-backend must be used alone")
+        try:
+            print(check_backend())
+        except (ImportError, OSError, RuntimeError, ValueError) as exc:
+            print(f"BLE backend unavailable: {exc}", file=sys.stderr)
+            return 1
+        return 0
     if args.simulate_base and not args.simulate:
         parser.error("--simulate-base requires --simulate")
     if not args.scan and not args.simulate and not (args.device and args.bin):

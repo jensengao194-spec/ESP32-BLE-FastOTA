@@ -163,17 +163,25 @@ final class ProtocolTests: XCTestCase {
             try Transfer(fw, deltaSidecar: bytes, xzSidecar: xzSidecar(fw), mode: mode,
                          caps: Capabilities(product: "demo", compact: true, xz: true, base: base), capacity: 320)
         }
+        let inspected = try DeltaSidecar.inspect(file, for: fw)
+        XCTAssertEqual(inspected.format, "DP02")
+        XCTAssertEqual(inspected.wireBytes, wire.count)
+        XCTAssertEqual(inspected.baseDigest, base.hex)
+        XCTAssertThrowsError(try DeltaSidecar.inspect(Data(file.prefix(104)), for: fw))
         XCTAssertEqual(try select(file, .auto).wire, wire)
         XCTAssertEqual(try select(file, .delta).encoding, .dp02)
         XCTAssertEqual(try select(file, .full).encoding, .xz01)
         for i in [0,4,35,36,67,68,72,103,104] {
             var bad = file; bad[i] ^= 1
+            XCTAssertThrowsError(try DeltaSidecar.inspect(bad, for: fw))
             XCTAssertThrowsError(try select(bad, .delta))
             XCTAssertEqual(try select(bad, .auto).encoding, .xz01)
         }
         let literal = Data.word(0xffffffff) + Data([64,1]) + fw.data
         let dp1 = try Data.word(fw.size) + base + literal.compressedZlib()
-        XCTAssertEqual(try select(Data("DP01".utf8) + fw.digest + dp1.digest + dp1, .delta).wire, dp1)
+        let legacyFile = Data("DP01".utf8) + fw.digest + dp1.digest + dp1
+        XCTAssertEqual(try DeltaSidecar.inspect(legacyFile, for: fw).format, "DP01")
+        XCTAssertEqual(try select(legacyFile, .delta).wire, dp1)
         for invalid in [Data([1]), Data.word(0x80000001) + Data([64,1]), record + record,
                         Data.word(0) + Data([0,0]), Data(literal.dropLast())] {
             XCTAssertFalse(Transfer.validRecords(try invalid.compressedZlib(), compact: true, targetSize: 320, capacity: 320))

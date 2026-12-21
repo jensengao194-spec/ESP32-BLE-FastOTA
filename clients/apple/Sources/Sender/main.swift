@@ -4,7 +4,7 @@ import Darwin
 
 let usage = """
 fastota --scan [--timeout 15]
-fastota --check --bin APP.bin [--xz APP.fxz]
+fastota --check --bin APP.bin [--xz APP.fxz] [--delta PATCH.dp2]
 fastota --device UUID --bin APP.bin [--delta PATCH.dp2] [--xz APP.fxz] [--mode auto|raw|full|delta]
         [--window 1..64] [--timeout 15] [--yes] [--reboot] [--turbo]
 UUID = CoreBluetooth peripheral identifier from --scan. Timeout is for discovery only.
@@ -41,14 +41,19 @@ if scan {
         log("product=\(image.product) version=\(image.version) size=\(image.size) SHA256=\(image.fingerprint)")
         target = image
         if let path = values["--xz"] { xz = try Data(contentsOf: URL(fileURLWithPath: path)) }
+        if let file = values["--delta"] { delta = try Data(contentsOf: URL(fileURLWithPath: file)) }
         if values["--check"] != nil {
+            guard Set(values.keys).isSubset(of: ["--check","--bin","--xz","--delta"]) else { die(usage) }
+            if let delta {
+                let info = try DeltaSidecar.inspect(delta, for: image)
+                log("\(info.format) wire=\(info.wireBytes) base=\(info.baseDigest)")
+            }
             if let xz {
                 let wire = try XZ01Sidecar.validate(xz, for: image)
                 log("XZ01 sidecar valid; wire=\(wire) bytes")
             }
             exit(0)
         }
-        if let file = values["--delta"] { delta = try Data(contentsOf: URL(fileURLWithPath: file)) }
     } catch { die(error.localizedDescription) }
     guard let id, mode != .delta || delta != nil else { die(usage) }
     if values["--yes"] == nil {

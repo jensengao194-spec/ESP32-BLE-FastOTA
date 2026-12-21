@@ -41,7 +41,12 @@ The board advertises codec capabilities, base identity and slot capacity. The ho
 
 ## Offline checks
 
-The CLI simulator and unit suite need only the Python standard library. Simulation never imports Bleak. The synthetic image is for testing the file format and cannot boot. To exercise an existing sidecar, supply its matching running application and target, both for the demo product.
+执行 `fastota-cli --check-backend` 可检查系统蓝牙组件是否能加载，全程不扫描或连接设备。Linux 中文界面需要系统有中文字库，例如 Noto Sans CJK。
+
+Run `fastota-cli --check-backend` or `python -m fastota --check-backend` to load the native scanner and client classes. This can identify an incomplete WinRT, BlueZ or CoreBluetooth installation without accessing the radio. An adapter, OS permissions, device discovery and a live transfer still need separate checks. Linux desktops need a font with Chinese glyphs such as Noto Sans CJK for the Chinese interface.
+
+
+The CLI simulator and unit suite need only the Python standard library. Normal simulation works without Bleak. Only the explicit `--check-backend` diagnostic also loads the native backend during packaging. The synthetic image is for testing the file format and cannot boot. To exercise an existing sidecar, supply its matching running application and target, both for the demo product.
 
 ```sh
 python -m unittest discover -s tests -v

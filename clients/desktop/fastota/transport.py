@@ -1,4 +1,4 @@
-"""Lazy BLE import keeps offline runs completely independent of OS radio APIs."""
+"""Load the native BLE stack only for diagnosis or a real device session."""
 
 import asyncio
 import sys
@@ -9,6 +9,17 @@ from .image import require
 
 def uuid(n):
     return f"fbb1000{n:x}-29dc-4d46-b1f4-6c527632b45d"
+
+
+def check_backend():
+    """Resolve the native scanner and client without opening an adapter."""
+    from bleak.backends.client import get_platform_client_backend_type
+    from bleak.backends.scanner import get_platform_scanner_backend_type
+
+    client, client_backend = get_platform_client_backend_type()
+    scanner, scanner_backend = get_platform_scanner_backend_type()
+    require(client_backend == scanner_backend, "Scanner and client have different BLE backends")
+    return f"{client_backend.value} · {scanner.__name__} · {client.__name__}"
 
 
 async def discover(simulate=False):

@@ -39,6 +39,7 @@ supported CPU architecture or prepare a universal distribution separately.
 
 ```sh
 "$OUT/fastota" --check --bin app.bin
+"$OUT/fastota" --check --bin app.bin --delta app.dp2 --xz app.fxz
 "$OUT/fastota" --scan --timeout 15
 "$OUT/fastota" --device "$DEVICE_UUID" --bin app.bin --mode raw --window 64 --yes --reboot
 "$OUT/fastota" --device "$DEVICE_UUID" --bin app.bin --delta update.dp2 --xz app.fxz --mode auto --turbo --yes
@@ -61,7 +62,11 @@ Compare the displayed SHA-256 prefix before pressing the physical button.
 Auto may fall back to a full image. Use delta to forbid fallback. `--xz` can be
 combined with `--delta`; the client compares both against the other supported
 full encodings and selects the smallest valid wire. `--check --bin app.bin --xz app.fxz`
-validates the XZ01 sidecar against that exact application.
+validates the XZ01 sidecar against that exact application. With `--delta`, the
+offline check also validates DP01 or DP02 wrapper digests, record structure,
+bounds and output length, then prints the required base digest. Only a live
+session can compare it with the active board. The offline check never sends
+data and rejects incompatible transfer options.
 XZ01 validation checks the 68-byte wrapper, both SHA-256 digests, original
 length, single-stream framing, CRC32 flags/index, LZMA2-only filter and the
 2 MiB dictionary limit. It does not decode XZ on Apple platforms; the board
@@ -137,3 +142,14 @@ not establish installability, Bluetooth behavior, first boot or rollback.
 短差分建议直接用普通连接和 `--mode delta`，可跳过整包压缩和反向建链。大包建议测一次支持 RV01 的 `--turbo`。CLI 记录从请求连接到 BEGIN、从接收到 FINISH、从 FINISH 到 READY 的各段时间。BEGIN 到 READY 包含人工按键等待，RECEIVE 到 READY 更适合比较不同测试者的传输性能。两者均不含重启自检。
 
 The initial link may be stale immediately after a reboot. Only the selected device can be reconnected, at most twice, before BEGIN and before the reverse-link handoff. No data or control command is replayed. For a small patch, normal mode with `--mode delta` skips local full-image compression and the extra radio handshake. The CLI logs connection setup, reception and final verification separately. Compare RECEIVE to READY to exclude human approval. Check first-boot health separately.
+
+## Simulator and device checks
+
+The release workflow builds a simulator application and a separate unsigned
+device application. It installs the simulator build on a disposable iPhone
+simulator, starts the English and Chinese interfaces and captures both views.
+An unsigned app cannot be installed directly on an iPhone. Use the Xcode
+project and your own signing team. Keep the app in the foreground for the
+entire update. Simulator launch does not exercise the iPhone radio.
+
+<img src="../../docs/images/ios-zh.png" width="300" alt="FastOTA running on an iOS simulator in Simplified Chinese">

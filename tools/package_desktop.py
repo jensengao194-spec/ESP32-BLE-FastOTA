@@ -33,10 +33,17 @@ def package(output):
         cli = dist / "fastota-cli" / ("fastota-cli" + ext)
         gui = dist / "FastOTA" / ("FastOTA" + ext)
         env = dict(os.environ, QT_QPA_PLATFORM="offscreen")
-        for cmd in ([cli, "--simulate", "--yes", "--mode", "full"],
+        for cmd in ([cli, "--check-backend"],
+                    [cli, "--simulate", "--yes", "--mode", "full"],
                     [cli, "--simulate", "--yes", "--mode", "raw", "--reboot"],
-                    [gui, "--smoke-test"]):
+                    [gui, "--smoke-test", "--check-backend", "--en", "--snapshot", work / f"{base}-en.png"],
+                    [gui, "--smoke-test", "--check-backend", "--zh", "--snapshot", work / f"{base}-zh.png"]):
             subprocess.run(cmd, env=env, cwd=work, timeout=90, check=True)
+        for language in ("en", "zh"):
+            capture = work / f"{base}-{language}.png"
+            if not capture.is_file() or not capture.read_bytes().startswith(b"\x89PNG\r\n\x1a\n"):
+                raise RuntimeError(f"Missing or invalid GUI screenshot: {capture}")
+            shutil.copy2(capture, output / capture.name)
         archive = shutil.make_archive(str(output / base), fmt, work, base)
         print(f"Packaged {archive}", flush=True)
 
