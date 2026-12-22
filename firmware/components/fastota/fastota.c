@@ -71,7 +71,7 @@ static portMUX_TYPE mux = portMUX_INITIALIZER_UNLOCKED;
 static struct {
     uint32_t epoch, total, written, accepted, processed;
     uint8_t *extra;
-    uint32_t rx_size;
+    uint32_t rx_size, rx_origin;
     uint32_t ends[WINDOW]; /* absolute end offsets of unacknowledged packets */
     uint8_t first, count, state, error, digest[32], sequence;
     uint16_t rx_octets;
@@ -83,6 +83,12 @@ static struct {
     bool open;
     esp_ota_handle_t handle;
     OtaInflate *z;
+#ifdef CONFIG_FASTOTA_XZ
+    const uint8_t *view;
+    esp_partition_mmap_handle_t mapping;
+#endif
+    uint8_t *spare;
+    bool can_grow;
     psa_hash_operation_t hash;
     uint32_t checked, erased_to, raw_size;
     bool hashing, sparse;
@@ -94,12 +100,12 @@ static struct {
 // read another partition, an unchecked page, or bytes beyond the slot.
 const uint8_t *fastota_history(size_t offset, size_t count) {
     OtaInflate *z = writer.z;
-    if (!z || !z->history || offset > writer.checked || count > writer.checked - offset) {
+    if (!z || !z->xz || !writer.view || offset > writer.checked || count > writer.checked - offset) {
         if (z)
             z->history_fault = true;
         return NULL;
     }
-    return (const uint8_t *)z->history + offset;
+    return writer.view + offset;
 }
 #endif
 
@@ -269,13 +275,24 @@ static int control_locked(const uint8_t *p, uint16_t n, int64_t now) {
 static uint8_t *rx_at(unsigned pos) {
     return pos < RING ? ring + pos : s.extra + (pos - RING);
 }
-static int data_locked(const uint8_t *p, uint16_t n, int64_t now) {
+static int data_locked(const struct os_mbuf *om, uint16_t n, int64_t now) {
     if (s.state != FASTOTA_RECEIVE)
         return ERR_PROTOCOL;
     // ATT Write Commands are ordered. F1 numbers packets modulo 256,
     // keeping the unacknowledged window strictly below the sequence space.
     unsigned header = s.fast ? 1 : 4;
-    if (n <= header || n > s.payload + 4 || (s.fast ? p[0] != s.sequence : get32(p) != s.accepted))
+    if (n <= header || n > s.payload + 4)
+        return ERR_LENGTH;
+    // Most writes have a contiguous prefix. A fragmented prefix needs at
+    // most four temporary bytes. Never retain a NimBLE buffer after return.
+    uint8_t split[4];
+    const uint8_t *p = om->om_data;
+    if (om->om_len < header) {
+        if (os_mbuf_copydata(om, 0, header, split))
+            return ERR_LENGTH;
+        p = split;
+    }
+    if (s.fast ? p[0] != s.sequence : get32(p) != s.accepted)
         return ERR_LENGTH;
     unsigned len = n - header;
     if (len > s.total - s.accepted)
@@ -284,12 +301,17 @@ static int data_locked(const uint8_t *p, uint16_t n, int64_t now) {
         return ERR_RESOURCE;
     if (s.accepted - s.processed + len > s.rx_size)
         return ERR_RESOURCE;
-    unsigned pos = s.accepted % s.rx_size;
+    unsigned pos = (s.accepted - s.rx_origin) % s.rx_size;
     unsigned boundary = pos < RING ? RING : s.rx_size;
     unsigned first = len < boundary - pos ? len : boundary - pos;
-    memcpy(rx_at(pos), p + header, first);
-    if (len > first)
-        memcpy(rx_at(boundary % s.rx_size), p + header + first, len - first);
+    // A single copy into the writer/decoder buffer, even if ATT spans
+    // multiple mbufs. Publish the new offset only after both spans succeed.
+    if (om->om_len == n && first == len)
+        memcpy(rx_at(pos), p + header, len);
+    else if (os_mbuf_copydata(om, header, first, rx_at(pos)) ||
+             (len > first && os_mbuf_copydata(om, header + first, len - first,
+                                               rx_at(boundary % s.rx_size))))
+        return ERR_LENGTH;
     if (!s.compressed && ((!s.accepted && ring[0] != 0xe9) ||
         (s.accepted < HEADER_BYTES && s.accepted + len >= HEADER_BYTES && !board_matches(ring))))
         return ERR_IMAGE;
@@ -306,9 +328,11 @@ static int write_chr(uint16_t conn, uint16_t attr, struct ble_gatt_access_ctxt *
     (void)attr;
     if (ctxt->op != BLE_GATT_ACCESS_OP_WRITE_CHR)
         return BLE_ATT_ERR_READ_NOT_PERMITTED;
-    uint8_t packet[4 + PAYLOAD];
-    uint16_t n = 0;
-    int rc = ble_hs_mbuf_to_flat(ctxt->om, packet, sizeof packet, &n);
+    const struct os_mbuf *om = ctxt->om;
+    uint16_t n = om ? OS_MBUF_PKTLEN(om) : 0;
+    uint8_t control[20];
+    bool bad = !n || n > 4 + PAYLOAD ||
+               (!arg && (n > sizeof control || os_mbuf_copydata(om, 0, n, control)));
     int64_t now = esp_timer_get_time();
     portENTER_CRITICAL(&mux);
     if (conn != s.conn || conn == BLE_HS_CONN_HANDLE_NONE || !s.subscribed) {
@@ -316,7 +340,7 @@ static int write_chr(uint16_t conn, uint16_t attr, struct ble_gatt_access_ctxt *
         return BLE_ATT_ERR_WRITE_NOT_PERMITTED;
     }
     expire_locked(now);
-    int error = rc || !n ? ERR_LENGTH : arg ? data_locked(packet, n, now) : control_locked(packet, n, now);
+    int error = bad ? ERR_LENGTH : arg ? data_locked(om, n, now) : control_locked(control, n, now);
     if (error)
         fail_locked(error);
     portEXIT_CRITICAL(&mux);
@@ -421,6 +445,16 @@ static void advertise(void) {
 static void schedule_host(unsigned ms) {
     ble_npl_callout_reset(&host_timer, ble_npl_time_ms_to_ticks32(ms));
 }
+static void acknowledge_locked(uint32_t ack) {
+    if (ack <= s.written)
+        return;
+    s.written = ack;
+    while (s.count && s.ends[s.first] <= ack) {
+        s.first = (s.first + 1) % WINDOW;
+        --s.count;
+    }
+    s.dirty = true;
+}
 /* Run only on NimBLE's task. Never queue a notification containing an old
  * connection handle. A busy controller retries the latest cumulative status. */
 static void host_work(struct ble_npl_event *event) {
@@ -431,6 +465,15 @@ static void host_work(struct ble_npl_event *event) {
     uint8_t status[20];
     portENTER_CRITICAL(&mux);
     uint16_t conn = s.conn;
+    // A slow erase can block the writer for several connection events.
+    // Credit only already buffered bytes and leave a whole window free.
+    // The last byte always waits for the writer's readback.
+    if (s.state == FASTOTA_RECEIVE && !s.compressed && s.rx_size > RING &&
+        s.accepted - s.written >= BLOCK) {
+        uint32_t limit = s.processed + s.rx_size - RING;
+        uint32_t ack = s.accepted < limit ? s.accepted : limit;
+        acknowledge_locked(ack < s.total ? ack : s.total - 1);
+    }
     /* IDLE is obtained by the initial read. Do not send a delayed IDLE after
      * the client has already written the first header. */
     bool notify = s.subscribed && s.dirty && s.state != FASTOTA_IDLE;
@@ -648,7 +691,7 @@ static uint8_t ota_error(esp_err_t rc) {
 }
 static void prepare(uint32_t epoch, bool compressed, bool delta, bool compact, bool use_xz) {
     if (compressed)
-        writer.z = decoder_create(use_xz);
+        writer.z = decoder_create(use_xz, delta);
     if (writer.z) {
         writer.z->delta = delta;
         writer.z->compact = compact;
@@ -659,14 +702,14 @@ static void prepare(uint32_t epoch, bool compressed, bool delta, bool compact, b
     writer.checked = writer.erased_to = 0;
     writer.sparse = false;
 #ifdef CONFIG_FASTOTA_XZ
-    if (writer.open && (use_xz || delta)) {
-        // XZ reads older history from this mapping. Delta can use the same
-        // view for comparisons, with ordinary partition reads as fallback.
+    if (writer.open) {
+        // Compare sectors and verify writes in place, without reading each
+        // sector into a temporary page. Only the XZ history needs a mapping.
         const void *view = NULL;
         esp_err_t mapped = esp_partition_mmap(target, 0, target->size, ESP_PARTITION_MMAP_DATA,
-                                               &view, &writer.z->mapping);
+                                              &view, &writer.mapping);
         if (mapped == ESP_OK)
-            writer.z->history = view;
+            writer.view = view;
         else if (use_xz)
             rc = mapped;
     }
@@ -708,9 +751,8 @@ static void prepare(uint32_t epoch, bool compressed, bool delta, bool compact, b
         if (use_xz) {
             z->group = XZ_OUTPUT;
             z->page = z->dict;
-        } else if (!z->page) {
-            z->page = z->fallback;
-        }
+        } else if (!z->page)
+            z->page = delta ? z->fallback : z->dict;
     }
     writer.epoch = epoch;
     int64_t now = esp_timer_get_time();
@@ -721,6 +763,9 @@ static void prepare(uint32_t epoch, bool compressed, bool delta, bool compact, b
         else {
             s.extra = writer.z ? writer.z->fifo : NULL;
             s.rx_size = queue;
+            s.rx_origin = 0;
+            writer.can_grow = !compressed && s.fast && s.total > 2 * RING &&
+                              CONFIG_FASTOTA_FIFO_KIB * 1024 >= 2 * RING;
             transition_locked(FASTOTA_RECEIVE, now + 30000000);
         }
     }
@@ -758,8 +803,8 @@ static esp_err_t program(uint32_t epoch, const uint8_t *data, size_t n) {
         unsigned pos = i * BLOCK, bytes = n - pos < BLOCK ? n - pos : BLOCK;
         const uint8_t *old = scratch;
 #ifdef CONFIG_FASTOTA_XZ
-        if (writer.z && writer.z->history)
-            old = (const uint8_t *)writer.z->history + offset + pos;
+        if (writer.view)
+            old = writer.view + offset + pos;
         else
 #endif
         if (esp_partition_read(target, offset + pos, scratch, BLOCK) != ESP_OK)
@@ -851,15 +896,17 @@ static int checked_chunk(uint32_t epoch, const uint8_t *p, size_t n) {
         size_t part = n - i < BLOCK ? n - i : BLOCK;
         const uint8_t *readback = actual;
 #ifdef CONFIG_FASTOTA_XZ
-        if (writer.z && writer.z->history)
-            readback = (const uint8_t *)writer.z->history + writer.checked + i;
+        if (writer.view)
+            readback = writer.view + writer.checked + i;
         else
 #endif
         if (esp_partition_read(target, writer.checked + i, actual, part) != ESP_OK)
             return ERR_FLASH;
         if (memcmp(readback, p + i, part))
             return ERR_FLASH;
-        if (psa_hash_update(&writer.hash, readback, part) != PSA_SUCCESS)
+        // Both ranges just compared equal. The input stays pinned until ACK
+        // and is in DRAM, so SHA can use DMA even when readback is mapped.
+        if (psa_hash_update(&writer.hash, p + i, part) != PSA_SUCCESS)
             return ERR_RESOURCE;
     }
     writer.checked += n;
@@ -872,8 +919,8 @@ static int checked_write(uint32_t epoch, const uint8_t *p, size_t n) {
     // block. Keep IDF's sequential first write and verify it before resuming
     // at an offset. A dense first block still uses the regular block erase.
     if (!writer.checked && writer.z && writer.z->delta && n == 65536 &&
-        !target->encrypted && target->erase_size == BLOCK && writer.z->history) {
-        const uint8_t *old = writer.z->history;
+        !target->encrypted && target->erase_size == BLOCK && writer.view) {
+        const uint8_t *old = writer.view;
         unsigned changed = 0;
         for (unsigned i = BLOCK; i < n && changed <= 4; i += BLOCK)
             changed += memcmp(old + i, p + i, BLOCK) != 0;
@@ -884,6 +931,13 @@ static int checked_write(uint32_t epoch, const uint8_t *p, size_t n) {
     }
 #endif
     return checked_chunk(epoch, p, n);
+}
+
+// Raw DEFLATE output already lives in a contiguous sector of the circular
+// dictionary. Drain it before the next decoder step can overwrite it. XZ
+// already writes into its final page. Only deltas need a separate assembly.
+static uint8_t *output_page(OtaInflate *z) {
+    return !z->delta && z->group == BLOCK ? z->dict + z->flashed % DICTIONARY : z->page;
 }
 
 // DP01 records are <source:u32, count:u16, bytes[count]>. A literal has
@@ -922,19 +976,20 @@ static int assemble(uint32_t epoch, OtaInflate *z, uint32_t slice_end) {
             count = z->remaining;
         if (count > z->expected - z->assembled)
             return ERR_IMAGE;
+        uint8_t *page = output_page(z);
         if (z->delta && z->source != UINT32_MAX) {
-            if (esp_partition_read(base, z->source, z->page + pos, count) != ESP_OK)
+            if (esp_partition_read(base, z->source, page + pos, count) != ESP_OK)
                 return ERR_FLASH;
             if (!z->copy)
                 for (size_t i = 0; i < count; ++i)
-                    z->page[pos + i] += p[i];
+                    page[pos + i] += p[i];
             z->source += count;
-        } else if (z->page + pos != p) {
-            memcpy(z->page + pos, p, count);
+        } else if (page + pos != p) {
+            memcpy(page + pos, p, count);
         }
         if (z->delta)
             z->remaining -= count;
-        if (z->assembled < HEADER_BYTES && z->assembled + count >= HEADER_BYTES && !board_matches(z->page))
+        if (z->assembled < HEADER_BYTES && z->assembled + count >= HEADER_BYTES && !board_matches(page))
             return ERR_IMAGE;
         z->assembled += count;
         if (!z->copy) {
@@ -942,7 +997,7 @@ static int assemble(uint32_t epoch, OtaInflate *z, uint32_t slice_end) {
             n -= count;
         }
         if (z->assembled - z->flashed == z->group) {
-            int error = checked_write(epoch, z->page, z->group);
+            int error = checked_write(epoch, page, z->group);
             if (error)
                 return error;
             z->flashed += z->group;
@@ -956,7 +1011,7 @@ static int assemble(uint32_t epoch, OtaInflate *z, uint32_t slice_end) {
         if (z->remaining || z->header_used || z->assembled != z->expected)
             return ERR_LENGTH;
         if (z->flashed < z->assembled) {
-            int error = checked_write(epoch, z->page, z->assembled - z->flashed);
+            int error = checked_write(epoch, output_page(z), z->assembled - z->flashed);
             if (error)
                 return error;
             z->flashed = z->assembled;
@@ -1019,6 +1074,30 @@ static int expand(uint32_t epoch, uint32_t stop, uint32_t total) {
     return 0;
 }
 
+// Add a second bank only when the raw writer falls behind. Attach at a
+// ring boundary that does not split live data. Neither bank needs a copy
+// back to the first one. Low memory keeps the original credit scheme.
+static void grow_raw_queue(uint32_t epoch, uint32_t offset, uint32_t stop) {
+    uint32_t origin = offset - offset % RING;
+    if (stop > origin + RING)
+        return;
+    writer.can_grow = false;
+    if (esp_get_free_heap_size() < RING + 24 * 1024)
+        return;
+    uint8_t *bank = malloc(RING);
+    if (!bank)
+        return;
+    portENTER_CRITICAL(&mux);
+    if (s.epoch == epoch && s.state == FASTOTA_RECEIVE && s.accepted <= origin + RING) {
+        s.rx_origin = origin;
+        s.extra = writer.spare = bank;
+        s.rx_size = 2 * RING;
+        bank = NULL;
+    }
+    portEXIT_CRITICAL(&mux);
+    free(bank);
+}
+
 static void flush(uint32_t epoch, int64_t now) {
     for (unsigned i = 0; i < 2; ++i) {
         portENTER_CRITICAL(&mux);
@@ -1033,9 +1112,12 @@ static void flush(uint32_t epoch, int64_t now) {
         portEXIT_CRITICAL(&mux);
         if (!send)
             return;
+        if (writer.can_grow && n >= BLOCK + BLOCK / 2)
+            grow_raw_queue(epoch, offset, stop);
         if (n > room)
             n = room;
-        int error = z ? expand(epoch, stop, total) : checked_write(epoch, ring + offset % RING, n);
+        int error = z ? expand(epoch, stop, total) :
+                        checked_write(epoch, rx_at((offset - s.rx_origin) % s.rx_size), n);
         portENTER_CRITICAL(&mux);
         if (s.epoch == epoch) {
             if (error) {
@@ -1053,14 +1135,7 @@ static void flush(uint32_t epoch, int64_t now) {
                     if (ack >= total)
                         ack = total - 1;
                 }
-                if (ack != s.written) {
-                    s.written = ack;
-                    while (s.count && s.ends[s.first] <= s.written) {
-                        s.first = (s.first + 1) % WINDOW;
-                        --s.count;
-                    }
-                    s.dirty = true;
-                }
+                acknowledge_locked(ack);
             }
         }
         portEXIT_CRITICAL(&mux);
@@ -1101,14 +1176,25 @@ done:
     psa_hash_abort(&hash);
     return error;
 }
+static void release_buffers(void) {
+#ifdef CONFIG_FASTOTA_XZ
+    if (writer.view)
+        esp_partition_munmap(writer.mapping);
+    writer.view = NULL;
+#endif
+    decoder_free(writer.z);
+    writer.z = NULL;
+    free(writer.spare);
+    writer.spare = NULL;
+}
+
 static void verify(uint32_t epoch) {
     uint8_t expected[32];
     portENTER_CRITICAL(&mux);
     uint32_t total = writer.z ? writer.z->flashed : s.total;
     memcpy(expected, s.digest, sizeof expected);
     portEXIT_CRITICAL(&mux);
-    decoder_free(writer.z);
-    writer.z = NULL;
+    release_buffers();
     uint8_t digest[32];
     size_t length = 0;
     int error = ERR_RESOURCE;
@@ -1158,15 +1244,14 @@ static void verify(uint32_t epoch) {
     portEXIT_CRITICAL(&mux);
 }
 static void retire_stale_writer(void) {
-    if ((writer.open || writer.z || writer.hashing) && !current(writer.epoch)) {
+    if ((writer.open || writer.z || writer.hashing || writer.spare) && !current(writer.epoch)) {
         if (writer.hashing) {
             psa_hash_abort(&writer.hash);
             writer.hashing = false;
         }
         if (writer.open)
             esp_ota_abort(writer.handle);
-        decoder_free(writer.z);
-        writer.z = NULL;
+        release_buffers();
         writer.open = false;
     }
 }
@@ -1195,18 +1280,43 @@ void fastota_poll(void) {
     retire_stale_writer();
 }
 
-#ifndef FASTOTA_HOST_TEST
-// RTC no-init survives a software reset. Clear the request before entering
-// maintenance. A cold start, crash or watchdog reset must never arm the FBL.
-static RTC_NOINIT_ATTR uint32_t request[2];
-void fastota_request_restart(void) {
-    request[0] = 0x46424c31u;
-    request[1] = ~request[0];
+#ifndef CONFIG_FASTOTA_DEDICATED
+// Keep the two-word request in RTC RAM. Binding it to the running slot
+// prevents a rollback or a new trial from inheriting another app's request.
+static RTC_NOINIT_ATTR volatile uint32_t request[2];
+static uint32_t entry_token(void) {
+    if (xPortInIsrContext() || ring)
+        return 0;
+    const esp_partition_t *app = esp_ota_get_running_partition();
+    if (!app || (!valid_slot(app, 0) && !valid_slot(app, 1)) || app != esp_ota_get_boot_partition())
+        return 0;
+    esp_ota_img_states_t state;
+    esp_err_t rc = esp_ota_get_state_partition(app, &state);
+    // A factory installation may boot ota_0 with blank otadata.
+    if (rc == ESP_OK ? (state != ESP_OTA_IMG_VALID && state != ESP_OTA_IMG_UNDEFINED)
+                     : (rc != ESP_ERR_NOT_FOUND || app->subtype != ESP_PARTITION_SUBTYPE_APP_OTA_0))
+        return 0;
+    return 0x46424c32u ^ app->address;
+}
+
+bool fastota_enter_fbl(void) {
+    uint32_t token = entry_token();
+    if (!token)
+        return false;
+    request[0] = token;
+    request[1] = ~token;
     esp_restart();
+    return true; // Only a host test double returns from esp_restart().
 }
+
 bool fastota_take_request(void) {
-    bool armed = esp_reset_reason() == ESP_RST_SW && request[0] == 0x46424c31u && request[1] == ~request[0];
+    uint32_t token = request[0], check = request[1];
     request[0] = request[1] = 0;
-    return armed;
+    return token && check == ~token && esp_reset_reason() == ESP_RST_SW && token == entry_token();
 }
+#else
+bool fastota_enter_fbl(void) { return false; }
+bool fastota_take_request(void) { return false; }
 #endif
+
+void fastota_request_restart(void) { (void)fastota_enter_fbl(); }

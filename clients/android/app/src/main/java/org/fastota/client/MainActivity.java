@@ -373,7 +373,7 @@ public final class MainActivity extends Activity implements BleSession.Listener 
         loading=true; fileMessage=""; render();
         files.execute(()->{
             try {
-                Plan selected=choose(selectedImage,target.product,target.capacity,target.zlib,target.base,
+                Plan selected=XzCompression.choose(selectedImage,target.product,target.capacity,target.zlib,target.base,
                         target.compact,target.xz,selectedPolicy,patchBytes);
                 ui.post(()->planned(ticket,target,selected,null));
             } catch (Invalid invalid) { ui.post(()->planned(ticket,target,null,invalid.fault)); }

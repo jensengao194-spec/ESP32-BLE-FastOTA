@@ -41,15 +41,33 @@ python -m esptool --chip esp32c3 -p PORT write-flash "@flash_args"
 
 ## Enter, approve and verify
 
-**Embedded or minimal.** After the app starts, hold BOOT (GPIO9 low) for at least 1.2 seconds and release it. The app resets itself into maintenance. In your own application a trusted local menu can call `fastota_request_restart()`. The request uses one-shot RTC memory. Read it once with `fastota_take_request()` in the new boot, finish any trial self-test and then enter maintenance. A power cycle clears the request. See [main.c](../firmware/main/main.c).
+**Embedded or minimal.** Boot normally. On the local USB Serial/JTAG console at 115200, type the lowercase line `fbl` and press Enter. Alternatively hold BOOT (GPIO9 low) for at least 1.2 seconds and release it before reset. The USB command is enabled in the v1.1 sample. Disable `CONFIG_FASTOTA_USB_COMMAND` for applications that own this console. Entry never authorizes a transfer.
+
+A trusted task can request maintenance after stopping normal outputs and confirming a healthy boot.
+
+```c
+#include "fastota.h"
+
+bool enter_maintenance(void) {
+    return fastota_enter_fbl();
+}
+```
+
+Success restarts the chip immediately. A rejected call returns false, e.g. from an ISR, during maintenance, on a pending trial, or if the running and selected slots differ. A fresh installation with blank OTA data may request entry from ota_0. The older `fastota_request_restart()` is a void wrapper. On boot call `fastota_watchdog_boot()` early, then consume `fastota_take_request()` once. The two-word RTC request is valid only on a software reset into the same slot. Honor it after the usual boot checks. See [main.c](../firmware/main/main.c).
 
 **Dedicated.** Use the supplied TEST-aware bootloader. Pull GPIO3 low before releasing RESET, keep it low for at least two seconds after release, then release GPIO3. A normal reset with GPIO3 high returns to the selected app. This is independent of application code. A standard BOOT button wired to GPIO9 cannot substitute for GPIO3. See [the dedicated layout](../firmware/partitions.fbl.csv) and [application example](../examples/application).
 
-**Both.** Scan for `FastOTA-C3` and select your board. A host may initially display a cached name such as `nimble`. Match the service and device identifier and check the console digest before pressing the button. Pick the complete target application from `ota/` plus any optional sidecars. Never send a merged factory image, the bootloader, a partition table, or the TEST image. A dedicated receiver expects project `fastota_app`. Embedded receivers expect `fastota_demo`. Give separate products distinct project names.
+**Both.** Scan for `FastOTA-C3` and select your board. A host may initially display a cached name such as `nimble`. Match the service and device identifier and check the console digest before pressing the button. Pick the complete target application `.bin` from `ota/`. Auto compression is on by default. A matching patch or prebuilt `.fxz` is optional. A receiver without a suitable codec can use RAW. Never send a merged factory image, the bootloader, a partition table, or the TEST image. A dedicated receiver expects project `fastota_app`. Embedded receivers expect `fastota_demo`. Give separate products distinct project names.
 
-Start the transfer. When the console prints `FastOTA CONFIRM`, compare **all 16 hex digits** with the trusted host. On a match, release GPIO9, wait for it to settle, then briefly press and release GPIO9 (around 0.2 seconds). A button already held when CONFIRM appeared cannot approve. Hold for 1.2 seconds to cancel before commit. Idle and error exit after two minutes. Approval expires in two minutes. Receive inactivity times out after 30 seconds.
+Start the transfer. When the console prints `FastOTA CONFIRM`, compare **all 16 hex digits** with the trusted host. On a match, release GPIO9, wait for it to settle, then briefly press and release GPIO9 (around 0.2 seconds). A button already held when CONFIRM appeared cannot approve. Hold for 1.2 seconds to cancel before commit. Idle and error exit after two minutes during ordinary maintenance. Recovery mode stays active. Approval expires in two minutes. Receive inactivity times out after 30 seconds.
 
 `READY` means independent verification and slot selection finished. Request reboot or let the 8-second timer expire. The new app must report `FastOTA VALID` after self-test. An unconfirmed trial reset triggers rollback. If interrupted, check which slot is running and restart with a new approval. A disconnect during commit has an unknown outcome until the boot choice is checked.
+
+## Five consecutive watchdog resets
+
+Call [`fastota_watchdog_boot()`](../firmware/components/fastota/include/fastota_watchdog.h) at the beginning of each application boot. Keep the task watchdog subscribed and feed it only from a healthy event loop. The sample enables the interrupt and task watchdogs with a five-second task timeout and panic on failure. A reset before the app reaches this hook cannot be counted here. An unconfirmed trial still follows ESP-IDF rollback after the first failure.
+
+The RTC record tracks consecutive task, interrupt or other watchdog resets for the same slot and build. A different build, ordinary reset, power cycle or brownout breaks a streak below five. At five the guard checks for a confirmed sibling of the same project. ESP-IDF must verify it before marking the failing slot INVALID and rebooting into the sibling. No app bytes are erased by the switch. If the sibling is missing or invalid, the guard returns `FASTOTA_WATCHDOG_LIMIT`. Keep outputs off and enter recovery only. The sample holds this state across warm resets. Without a safe peer this quarantine uses RTC memory and can clear on power loss. With the dedicated profile, hold GPIO3 during reset to enter the TEST loader. See [the application example](../examples/application/main/main.c), [watchdog configuration](https://docs.espressif.com/projects/esp-idf/en/stable/esp32c3/api-reference/system/wdts.html) and [ESP-IDF rollback](https://docs.espressif.com/projects/esp-idf/en/stable/esp32c3/api-reference/system/ota.html).
 
 ## Building and integrating
 

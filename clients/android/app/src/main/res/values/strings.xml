@@ -22,7 +22,7 @@
     <string name="optional">Optional DP01 / DP02 / .fxz sidecar</string>
     <string name="selection_label">Transfer selection</string>
     <string-array name="transfer_modes">
-        <item>Automatic</item>
+        <item>Auto compress</item>
         <item>Full image only</item>
         <item>Delta only</item>
     </string-array>
@@ -67,7 +67,7 @@
     <string name="resetting">Requesting reboot…</string>
     <string name="slot">Running slot %1$d  ·  %2$s per slot</string>
     <string name="route">%1$s  ·  %2$s  ·  %3$s</string>
-    <string name="mode_auto">Automatic</string>
+    <string name="mode_auto">Auto compress</string>
     <string name="mode_full">Full image only</string>
     <string name="mode_delta">Delta only</string>
     <string name="choose_device">Select a board to check project and slot size.</string>

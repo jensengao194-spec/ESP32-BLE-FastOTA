@@ -6,14 +6,58 @@ The fastest ESP32-C3 BLE OTA configurations **in our tests** depend on the image
 
 ## Test boundary
 
-A Mac with Apple M4 and macOS 27.2 sent a complete IDF app or its encoded representation to one ESP32-C3 revision 0.4 with 4 MiB flash (JEDEC `46 40 16`). ESP-IDF v6.0.2, 160 MHz CPU, DIO 80 MHz, no Wi-Fi transport. On RV01 the C3 initiated the BLE link. The host still wrote GATT data to the C3. The measured connections used 2M PHY in both directions, Data Length Extension of 251 octets, 8.75 ms connection interval, 64 in-flight FT01 frames and a one-byte sequence number. The ordinary link in the alternating test used 15 ms.
+A Mac with Apple M4 and macOS 27.2 sent a complete IDF app or its encoded representation to one ESP32-C3 revision 0.4 with 4 MiB flash (JEDEC `46 40 16`). ESP-IDF v6.0.2, 160 MHz CPU, DIO 80 MHz, no Wi-Fi transport. On RV01 the C3 initiated the BLE link. The host still wrote GATT data to the C3. The measured connections used 2M PHY in both directions, Data Length Extension of 251 octets, 8.75 ms connection interval, 64 in-flight FT01 frames and a one-byte sequence number. The ordinary direct connections used 15 ms.
 
 - **BEGIN → READY** is a host monotonic interval including the two headers, approval transition, preparation, delivery, reconstruction, erases, writes, per-block readback, a separate full-range readback and SHA-256, IDF image verification, exact length and boot selection. Discovery, connection, offline encoding and reboot are separate. Lab receivers accepted only preselected fixture digests to remove human timing. Release firmware requires fresh physical approval. Time spent waiting for that press will appear in your BEGIN time.
 - **RECEIVE → READY** excludes confirmation and initial preparation. **BEGIN → VALID** additionally includes restart and the new image's health test. The alternating test also reports process launch to VALID. READY alone is insufficient to establish a healthy new application.
 - **Wire rate** divides the encoded bytes by the board time between first and last DATA callbacks. This metric slightly overstates the rate of short transfers. It excludes packet prefixes and the 68-byte host-only sidecar header. The reconstructed image rate can be much higher. One KiB is 1,024 bytes. One kB/s is 1,000 bytes per second.
 - USB installed the isolated fixture, selected the starting state between independent trials, observed startup and verified flash. All timed firmware bytes went over Bluetooth. In alternating tests no USB write or re-selection occurred between updates. No shipping firmware contains a test authorization list.
 
-## Release candidate
+## v1.1 application update with automatic compression
+
+The sender received only the actual application `.bin` from the embedded release archive. There was no filler, special lookup table, base patch, prepared XZ file, or explicit codec flag. Before each transfer the inactive slot contained the previous embedded v1.0.0 app (371,424 bytes). The receiving firmware was the generic embedded profile, with timing instrumentation and approval restricted to these exact targets. The tested build used a 247-byte MTU and did not enable flash auto-suspend.
+
+| Target | Mac connection | Original | Sent | BEGIN → READY, seconds | Median |
+|---|---|---:|---:|---|---:|
+| embedded | direct, 15 ms | 372,896 B | 212,448 B | 5.009 / 4.884 / 4.995 | **4.995 s** |
+| embedded | RV01, 8.75 ms | 372,896 B | 212,448 B | 3.121 / 3.043 / 3.127 | **3.121 s** |
+| minimal | RV01, 8.75 ms | 348,976 B | 197,916 B | 2.920 | one trial |
+
+Every trial reached VALID after restart and matched independent USB verification of the full application. The [seven individual records](../bench/results/v1.1-app.csv) include connection, compression and flash timings. The installed receiver determines available codecs. The minimal image can be sent via XZ01 *to an embedded receiver*. Once minimal is running, subsequent full transfers use ZL01 or RAW and use a direct connection.
+
+The sender prepared XZ01 locally. In the three embedded RV01 runs, compression and planning took 87.9–89.0 ms, with only 0.2 ms still visible after the final capability read. The handoff overlapped this work. From a request to connect to READY, median elapsed time including setup was 6.439 s direct and 5.449 s with RV01. This interval still excludes discovery, waiting for a person and first-boot self-test. Application contents, receiver, flash and radio conditions matter. The data does not establish a universal five-second limit.
+
+## v1.1 receiver and recovery
+
+| Profile | Binary size | Contribution of libfastota.a to the ELF | Slot |
+|---|---:|---:|---:|
+| embedded | 372,896 B | 21,495 B | 1,984 KiB |
+| minimal | 348,976 B | 12,188 B | 1,984 KiB |
+| dedicated FBL | 370,608 B | 20,846 B | 384 KiB TEST |
+| dedicated application | 123,680 B | app links the watchdog guard directly | 1,792 KiB |
+
+Sizes refer to the local ESP-IDF builds distributed with this release. Rebuilding may change binary contents. The archive contribution excludes the BLE stack, SDK, application and other libraries.
+
+The shipping embedded and minimal apps were booted on the C3. The local `fbl` command entered maintenance, malformed lines were ignored and the receiver would not leave CONFIRM without local approval. In separate [task watchdog fault injections](../bench/results/v1.1-watchdog.csv), five watchdog reboots invalidated the current slot and switched to a verified sibling in each direction. With a missing, corrupt, or already invalid sibling, the application entered recovery. The host tests cover reset classification and counter boundaries. Results apply after startup reaches the guard.
+
+## v1.1 radio and synthetic stress tests
+
+[Nine RAM-only transfers](../bench/results/v1.1-radio.csv) sent 1,939,456 B each with sequence checking and no flash work. There were zero sequence errors. Median throughput including the sequence byte was 93.653 kB/s. The fastest run was 94.760 kB/s with 488-byte ATT values. This is a measurement of one peer and controller pair. It is not the PHY bit rate.
+
+The [generic](../bench/results/v1.1-generic.csv) and [qualified XMC-D](../bench/results/v1.1-xmc-d.csv) runs each contain three trials per workload, 24 total. All 24 restarted into a confirmed image and matched USB readback. These 1,894 KiB stress targets are synthetic. The prepared compressed code stream was 774,368 bytes. The highly repetitive table stream was 296,924 bytes. The DP02 streams were 43,860 and 44,254 bytes respectively because the bases differed.
+
+| Starting state → target | Generic median | XMC-D median |
+|---|---:|---:|
+| Tables → high entropy, RAW | 24.077 s | 22.756 s |
+| High entropy → code, XZ01 | 11.966 s | 10.008 s |
+| Blank → repetitive tables, XZ01 | 4.877 s | 5.023 s |
+| Related code → small change, DP02 | 2.107 s | 2.204 s |
+
+For XMC-D RAW the median DATA rate was 88.452 kB/s. On compressed streams a slow input link can leave the decoder idle. A fast burst can also get ahead of decode and flash work. Erase, program and decoding timers overlap the transfer interval, so adding their numbers to the radio time would count work twice. The independent final scan and selection still happen after reconstruction.
+
+## Earlier v1.0 release candidate
+
+All sections below describe earlier builds and are retained for comparison. The v1.1 CSV files and measurements above describe the current release.
 
 The reference series below informed the changes. The release candidate uses separate XZ and DEFLATE workspaces. On the qualified flash profile it also permits aligned 64 KiB erases during RAW. These trials used the shipping receiver logic with lab counters and narrow test-image authorization. The four demo controls per profile used the actual release images as targets. Every one of the 48 matrix trials reached VALID and matched the target on independent USB verification.
 

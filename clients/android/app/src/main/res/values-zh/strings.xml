@@ -22,7 +22,7 @@
     <string name="optional">可选 DP01 / DP02 / .fxz 侧包</string>
     <string name="selection_label">传输策略</string>
     <string-array name="transfer_modes">
-        <item>自动选择</item>
+        <item>自动压缩</item>
         <item>仅整包</item>
         <item>仅差分</item>
     </string-array>
@@ -67,7 +67,7 @@
     <string name="resetting">正在请求复位…</string>
     <string name="slot">运行分区 %1$d  ·  单分区 %2$s</string>
     <string name="route">%1$s  ·  %2$s  ·  %3$s</string>
-    <string name="mode_auto">自动选择</string>
+    <string name="mode_auto">自动压缩</string>
     <string name="mode_full">仅整包</string>
     <string name="mode_delta">仅差分</string>
     <string name="choose_device">选择设备以核对项目名和分区容量。</string>

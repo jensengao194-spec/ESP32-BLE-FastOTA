@@ -5,17 +5,36 @@
 #include "esp_app_desc.h"
 #include "esp_ota_ops.h"
 #include "esp_system.h"
+#include "esp_task_wdt.h"
 #include "esp_timer.h"
 #include "fastota.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "nvs_flash.h"
+#ifdef CONFIG_FASTOTA_USB_COMMAND
+#include <unistd.h>
+#include "fbl_command.h"
+#endif
 
 static int64_t milliseconds(void) { return esp_timer_get_time() / 1000; }
 static bool down(void) { return !gpio_get_level(CONFIG_FASTOTA_BUTTON); }
+static bool recovery;
 
 #ifndef CONFIG_FASTOTA_DEDICATED
 #include "fastota_health.h"
+
+#ifdef CONFIG_FASTOTA_USB_COMMAND
+// The stock USB Serial/JTAG VFS reads one byte without blocking. Bound
+// polling work so a continuous stream cannot starve the physical button.
+static bool console_request(void) {
+    static uint8_t matched;
+    uint8_t ch;
+    bool request = false;
+    for (int i = 0; i < 32 && read(STDIN_FILENO, &ch, 1) == 1; ++i)
+        request |= fbl_command_byte(&matched, ch);
+    return request;
+}
+#endif
 #endif
 
 static void maintenance(void) {
@@ -23,6 +42,15 @@ static void maintenance(void) {
     ESP_ERROR_CHECK(nvs_flash_init());
 #endif
     if (!fastota_start()) {
+        if (recovery) {
+            puts("FastOTA recovery unavailable. Use wired recovery.");
+            fflush(stdout);
+            // Do not keep restarting a quarantined app if BLE cannot start.
+            for (;;) {
+                ESP_ERROR_CHECK(esp_task_wdt_reset());
+                vTaskDelay(pdMS_TO_TICKS(500));
+            }
+        }
         puts("FastOTA unavailable, returning to the application");
         esp_restart();
     }
@@ -33,6 +61,7 @@ static void maintenance(void) {
     bool armed = false;
     for (;;) {
         fastota_poll();
+        ESP_ERROR_CHECK(esp_task_wdt_reset());
         uint8_t status[20], digest[32];
         fastota_snapshot(status, digest);
         uint8_t state = status[1];
@@ -52,14 +81,14 @@ static void maintenance(void) {
             }
             fflush(stdout);
         }
-        if ((state == FASTOTA_IDLE || state == FASTOTA_ERROR) && now - idle > 120000)
+        if (!recovery && (state == FASTOTA_IDLE || state == FASTOTA_ERROR) && now - idle > 120000)
             esp_restart();
         if (down()) {
             released = -1;
             if (armed && pressed < 0)
                 pressed = now;
             if (pressed >= 0 && now - pressed >= 1200 && state != FASTOTA_READY) {
-                if (state == FASTOTA_IDLE || state == FASTOTA_ERROR)
+                if (!recovery && (state == FASTOTA_IDLE || state == FASTOTA_ERROR))
                     esp_restart();
                 fastota_cancel();
                 armed = false;
@@ -81,6 +110,14 @@ static void maintenance(void) {
 }
 
 void app_main(void) {
+    ESP_ERROR_CHECK(esp_task_wdt_add(NULL));
+#ifndef CONFIG_FASTOTA_DEDICATED
+    unsigned resets = fastota_watchdog_boot();
+    recovery = resets >= FASTOTA_WATCHDOG_LIMIT;
+    if (resets)
+        printf("FastOTA watchdog %u/%u%s\n", resets, FASTOTA_WATCHDOG_LIMIT,
+               recovery ? " no usable fallback, recovery only" : "");
+#endif
     gpio_config_t pin = {.pin_bit_mask = 1ULL << CONFIG_FASTOTA_BUTTON, .mode = GPIO_MODE_INPUT,
                          .pull_up_en = GPIO_PULLUP_ENABLE, .intr_type = GPIO_INTR_DISABLE};
     ESP_ERROR_CHECK(gpio_config(&pin));
@@ -90,21 +127,32 @@ void app_main(void) {
     maintenance();
 #else
     bool requested = fastota_take_request();
+    if (recovery)
+        maintenance();
     check_boot();
-    printf("FastOTA app %s %s. Hold GPIO %d low for 1.2 s, then release.\n",
-           esp_app_get_description()->version, esp_ota_get_running_partition()->label, CONFIG_FASTOTA_BUTTON);
     if (requested)
         maintenance();
+    printf("FastOTA app %s %s. Hold GPIO %d low for 1.2 s, then release.\n",
+           esp_app_get_description()->version, esp_ota_get_running_partition()->label, CONFIG_FASTOTA_BUTTON);
+#ifdef CONFIG_FASTOTA_USB_COMMAND
+    puts("FastOTA USB: type fbl and press Enter for maintenance.");
+#endif
+    fflush(stdout);
     int64_t began = -1;
     for (;;) {
+        ESP_ERROR_CHECK(esp_task_wdt_reset());
+        bool enter = false;
+#ifdef CONFIG_FASTOTA_USB_COMMAND
+        enter = console_request();
+#endif
         if (down()) {
             if (began < 0)
                 began = milliseconds();
-        } else if (began >= 0) {
-            if (milliseconds() - began >= 1200) {
+        } else {
+            if (enter || (began >= 0 && milliseconds() - began >= 1200)) {
                 vTaskDelay(pdMS_TO_TICKS(40));
-                if (!down())
-                    fastota_request_restart();
+                if (!down() && !fastota_enter_fbl())
+                    puts("FastOTA entry refused. Check the active slot and trial state.");
             }
             began = -1;
         }

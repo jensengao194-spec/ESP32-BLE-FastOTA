@@ -6,18 +6,13 @@
 
 Update an ESP32-C3 over Bluetooth LE alone. FastOTA reconstructs a full image or a delta in the inactive A/B slot while data is arriving. It checks the written bytes, validates the complete image and keeps the previous application available for rollback. No Wi-Fi setup or separate download partition is needed.
 
-## The fastest ESP32-C3 BLE OTA settings in our tests
+## One application file, automatic compression
 
-For a **1,894 KiB** bootable target on one 4 MiB C3 and an Apple M4 Mac, the best setting depended on the contents. These are three-run medians from the [release series](docs/benchmarks.md), timed from BEGIN to verified slot selection. The lab used preselected test images. Allow additional time for discovery, manual confirmation, reboot and self-test.
+Select the complete ESP-IDF application `.bin` and leave **Auto** selected. The sender prepares a compressed full image locally. It uses XZ01 or ZL01 when supported and smaller, and can use a matching delta if supplied. A prebuilt `.fxz` is optional. The board verifies the original application after writing it.
 
-| Workload | Bytes over BLE | Median | Profile |
-|---|---:|---:|---|
-| Small version change, related data already in the other slot | 41,825 | **2.116 s** | DP02 · generic |
-| Full image with highly repetitive tables, blank destination | 296,924 | **4.865 s** | XZ01 · generic |
-| Full code mix, occupied destination | 774,368 | **10.264 s** | XZ01 · XMC-D |
-| High-entropy image sent uncompressed | 1,939,456 | **23.972 s** | RAW · XMC-D |
+We sent the unmodified **372,896 B** embedded release app as **212,448 B** over BLE to a generic C3 receiver. The median was **4.995 s** on a direct Mac connection and **3.121 s** with optional RV01. Each group had three runs over an occupied slot, with no prepared files. [All six runs](bench/results/v1.1-app.csv) reached VALID and matched USB readback. BEGIN to READY excludes discovery, connection and reboot. The isolated receiver approved only listed targets. The shipping example requires a physical press.
 
-The code mix reached 10.159 s in the best of those three trials. The five-second result requires highly compressible data and suitable destination contents. It is not a general full-image guarantee. [Raw measurements](bench/results) include full 1,984 KiB slot tests, a 16-update alternating chain, and RAM-only radio sweeps. Hardware and test boundaries differ across projects.
+In embedded and minimal builds, call [`fastota_enter_fbl()`](firmware/components/fastota/include/fastota.h) from a trusted task. In the demo you can also type `fbl` and press Enter on the local USB console. On the fifth consecutive watchdog reset of a confirmed image, the app invalidates its slot and boots a verified fallback if possible. Without one it stays in recovery. [Integration and limits](docs/installation.md)
 
 ## First update
 
@@ -34,6 +29,19 @@ The code mix reached 10.159 s in the best of those three trials. The five-second
 | `fbl` | 1,792 KiB | Independent 384 KiB TEST partition, no BLE stack in the application. Hold GPIO3 low during reset for 2 s |
 
 The dedicated profile uses a separate bootloader configuration, product ID and partition table. Its confirmation button is still GPIO9. Never transfer the TEST loader or a factory image as an application.
+
+## Fastest settings in our synthetic stress tests
+
+For a **1,894 KiB** bootable target on one 4 MiB C3 and an Apple M4 Mac, the best setting depended on the contents. These are three-run medians from the [release series](docs/benchmarks.md), timed from BEGIN to verified slot selection. The lab used preselected test images. Allow additional time for discovery, manual confirmation, reboot and self-test.
+
+| Workload | Bytes over BLE | Median | Profile |
+|---|---:|---:|---|
+| Small version change, related data already in the other slot | 43,860 | **2.107 s** | DP02 · generic |
+| Full image with highly repetitive tables, blank destination | 296,924 | **4.877 s** | XZ01 · generic |
+| Full code mix, occupied destination | 774,368 | **10.008 s** | XZ01 · XMC-D |
+| High-entropy image sent uncompressed | 1,939,456 | **22.756 s** | RAW · XMC-D |
+
+The code mix reached 9.916 s in the best of those three trials. The five-second result requires highly compressible data and suitable destination contents. It is not a general full-image guarantee. [Raw measurements](bench/results) include full 1,984 KiB slot tests, a 16-update alternating chain, and RAM-only radio sweeps. Hardware and test boundaries differ across projects.
 
 ## Senders
 
@@ -53,14 +61,12 @@ The dedicated profile uses a separate bootloader configuration, product ID and p
 The Apple client supports optional RV01 reverse connections. Try it for large payloads. For short deltas a normal connection often finishes sooner. All clients negotiate formats and apply cumulative flow control. No sender can bypass the release firmware's local approval.
 
 ```sh
-# Prepare once, on the release machine
-python3 tools/compress.py --best new.bin
-python3 tools/pack.py old.bin new.bin --format both
-
-# Apple CLI, after entering maintenance
+./fastota --check --bin new.bin
 ./fastota --scan --timeout 15
-./fastota --device UUID --bin new.bin --xz new.fxz --mode full --turbo --reboot
+./fastota --device UUID --bin new.bin --reboot
 ```
+
+For a board advertising RV01, add `--turbo` to the last command. Optional distribution files can be built with `python3 tools/compress.py --best new.bin` and `python3 tools/pack.py old.bin new.bin --format both`.
 
 ## How it works
 

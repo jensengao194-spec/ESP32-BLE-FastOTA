@@ -1,5 +1,6 @@
 import Foundation
 import CryptoKit
+import Compression
 import zlib
 
 public func tr(_ en: String, _ zh: String) -> String {
@@ -82,9 +83,8 @@ public struct Firmware {
     }
 }
 
-/// Validates the self-contained XZ01 release sidecar without adding an XZ runtime
-/// dependency. The client checks its framing, checksums, index and LZMA2 limits;
-/// the board remains responsible for decoding and comparing the final image.
+/// Build a bounded XZ01 stream from an ordinary application or validate
+/// a release sidecar against that same application before BEGIN.
 public enum XZ01Sidecar {
     private struct Block {
         let unpadded: UInt64
@@ -104,7 +104,7 @@ public enum XZ01Sidecar {
             let byte = data[cursor]
             cursor += 1
             let part = UInt64(byte & 0x7f)
-            guard byteIndex < 9 || part <= 1 else { throw Failure("Invalid XZ variable integer", "XZ 可变长整数无效") }
+            guard byteIndex < 9 else { throw Failure("Invalid XZ variable integer", "XZ 可变长整数无效") }
             value |= part << (byteIndex * 7)
             if byte & 0x80 == 0 {
                 guard byteIndex == 0 || part != 0 else { throw Failure("Non-canonical XZ variable integer", "XZ 可变长整数编码无效") }
@@ -197,8 +197,88 @@ public enum XZ01Sidecar {
         guard blockStart == indexStart else { throw bad("block index gap") }
     }
 
-    /// Returns the length-prefixed XZ01 wire after verifying its release wrapper.
-    /// The returned bytes still require device-side XZ decoding and image readback.
+    // Apple Compression currently emits a single XZ block without a data
+    // check and with an 8 MiB dictionary. Adapt only our local encoder's
+    // output. No match can reach beyond a <= 2 MiB input. Rebuild the
+    // container with CRC32 and decode it before it becomes a candidate.
+    static func encode(_ image: Data) -> Data? {
+        guard (64...(2 << 20)).contains(image.count) else { return nil }
+        var src = Data(count: image.count)
+        let n = src.withUnsafeMutableBytes { dst in
+            image.withUnsafeBytes { input in
+                compression_encode_buffer(dst.bindMemory(to: UInt8.self).baseAddress!, dst.count,
+                                          input.bindMemory(to: UInt8.self).baseAddress!, input.count,
+                                          nil, COMPRESSION_LZMA)
+            }
+        }
+        guard n >= 52, n < image.count else { return nil }
+        src.count = n
+        guard src.prefix(6) == Data([0xfd,0x37,0x7a,0x58,0x5a,0]),
+              src[6] == 0, src[7] == 0, src[13] == 0xc0 else { return nil }
+        let payloadStart = 12 + (Int(src[12]) + 1) * 4
+        let end = payloadStart - 4
+        var cursor = 14
+        guard payloadStart <= n - 20,
+              let blockBytes = try? varint(src, &cursor, end),
+              let outputBytes = try? varint(src, &cursor, end),
+              outputBytes == UInt64(image.count), cursor + 3 <= end,
+              src[cursor] == 0x21, src[cursor+1] == 1, src[cursor+2] <= 40,
+              blockBytes > 0, blockBytes <= UInt64(n - 20 - payloadStart) else { return nil }
+
+        func vli(_ value: Int) -> Data {
+            var v = value, d = Data()
+            while v >= 128 { d.append(UInt8(v & 127) | 128); v >>= 7 }
+            d.append(UInt8(v))
+            return d
+        }
+        func checked(_ d: Data) -> Data { d + .word(Int(crc(d))) }
+        func padded(_ d: Data) -> Data { d + Data(count: (4 - d.count % 4) % 4) }
+
+        let flags = Data([0, 1])
+        let block = checked(Data([2, 0, 0x21, 1, 18, 0, 0, 0]))
+        let payload = Data(src[payloadStart..<(payloadStart + Int(blockBytes))])
+        let index = checked(padded(Data([0,1]) + vli(block.count + payload.count + 4) + vli(image.count)))
+        let footer = Data.word(index.count / 4 - 1) + flags
+        var stream = Data(src.prefix(6)) + checked(flags)
+        stream.append(block)
+        stream.append(padded(payload))
+        stream.append(.word(Int(crc(image))))
+        stream.append(index)
+        stream.append(.word(Int(crc(footer))))
+        stream.append(footer)
+        stream.append(contentsOf: [0x59, 0x5a])
+        guard stream.count + 4 < image.count,
+              (try? validateStream(stream, targetSize: image.count)) != nil,
+              matches(stream, image) else { return nil }
+        return Data.word(image.count) + stream
+    }
+
+    private static func matches(_ stream: Data, _ image: Data) -> Bool {
+        guard !stream.isEmpty, image.count <= (2 << 20) else { return false }
+        var output = Data(count: image.count + 1)
+        let length = output.withUnsafeMutableBytes { dst in
+            stream.withUnsafeBytes { src in
+                compression_decode_buffer(dst.bindMemory(to: UInt8.self).baseAddress!, dst.count,
+                                          src.bindMemory(to: UInt8.self).baseAddress!, src.count,
+                                          nil, COMPRESSION_LZMA)
+            }
+        }
+        return length == image.count && output.prefix(length) == image
+    }
+
+    /// Offline estimate for a receiver supporting both full codecs. The
+    /// actual transfer always rechecks the connected device's capabilities.
+    public static func preview(_ image: Firmware, sidecar: Data?) throws -> String {
+        let start = ProcessInfo.processInfo.systemUptime
+        let plan = try Transfer(image, deltaSidecar: nil, xzSidecar: sidecar, mode: .auto,
+                                caps: Capabilities(product: image.product, zlib: true, xz: true),
+                                capacity: image.size)
+        let ms = (ProcessInfo.processInfo.systemUptime - start) * 1000
+        return String(format: "offline auto (XZ01+ZL01) %@ wire=%d target=%d prepare=%.1fms",
+                      String(describing: plan.encoding).uppercased(), plan.wire.count, image.size, ms)
+    }
+
+    /// Validate the release wrapper, container and exact decoded bytes.
     @discardableResult
     public static func validate(_ sidecar: Data, for target: Firmware) throws -> Int {
         let bad = Failure("Invalid XZ01 sidecar for this .bin", "XZ01 旁路文件无效或与此 .bin 不匹配")
@@ -209,7 +289,9 @@ public enum XZ01Sidecar {
         guard wire.count <= Int(UInt32.max),
               sidecar[36..<68] == wire.digest,
               wire.le(0) == target.size else { throw bad }
-        try validateStream(Data(wire.dropFirst(4)), targetSize: target.size)
+        let stream = Data(wire.dropFirst(4))
+        try validateStream(stream, targetSize: target.size)
+        guard matches(stream, target.data) else { throw bad }
         return wire.count
     }
 }
@@ -244,6 +326,16 @@ struct Capabilities {
     var base: Data?
 }
 
+// One immutable firmware per session. The engine touches this cache only
+// on its serial preparation queue. Presence of a characteristic is only
+// a hint for precomputation, never authority to send a codec.
+final class FullImageCompression {
+    let image: Firmware
+    init(_ image: Firmware) { self.image = image }
+    lazy var xz = XZ01Sidecar.encode(image.data)
+    lazy var zlib = try? Data.word(image.size) + image.data.compressedZlib()
+}
+
 struct Transfer {
     let encoding: Encoding
     let wire: Data
@@ -254,21 +346,34 @@ struct Transfer {
          Data([2]) + digest.suffix(17)]
     }
 
-    init(_ target: Firmware, deltaSidecar: Data?, xzSidecar: Data?, mode: Mode, caps: Capabilities, capacity: Int) throws {
+    init(_ target: Firmware, deltaSidecar: Data?, xzSidecar: Data?, mode: Mode, caps: Capabilities, capacity: Int, prepared: FullImageCompression? = nil) throws {
         guard target.product.utf8.elementsEqual(caps.product.utf8) else {
             throw Failure("Product mismatch (\(caps.product) / \(target.product))", "产品不匹配（\(caps.product) / \(target.product)）")
         }
         guard target.size <= capacity else { throw Failure("Application exceeds slot capacity", "应用超过分区容量") }
+        if mode == .auto, let patch = deltaSidecar, patch.count > 104,
+           patch.count - 68 <= target.size / 8,
+           patch.count <= (xzSidecar?.count ?? Int.max),
+           let delta = try? Transfer(target, deltaSidecar: patch, xzSidecar: nil,
+                                     mode: .delta, caps: caps, capacity: capacity) {
+            self = delta
+            return
+        }
+        let outputs = prepared.flatMap { $0.image.digest == target.digest ? $0 : nil }
+            ?? FullImageCompression(target)
         digest = target.digest
         var candidates: [(Encoding, Data)] = [(.raw, target.data)]
         if mode != .raw && mode != .delta {
-            if caps.zlib {
-                let full = try Data.word(target.size) + target.data.compressedZlib()
-                if full.count <= capacity && full.count <= Int(UInt32.max) { candidates.append((.zl01, full)) }
+            if caps.zlib, let full = outputs.zlib, full.count <= capacity {
+                candidates.append((.zl01, full))
             }
-            if caps.xz, let xzSidecar, let count = try? XZ01Sidecar.validate(xzSidecar, for: target) {
-                let wire = Data(xzSidecar.dropFirst(68))
-                if count <= capacity && count <= Int(UInt32.max) { candidates.append((.xz01, wire)) }
+            if caps.xz {
+                if let xzSidecar, let count = try? XZ01Sidecar.validate(xzSidecar, for: target),
+                   count <= capacity {
+                    candidates.append((.xz01, Data(xzSidecar.dropFirst(68))))
+                } else if let wire = outputs.xz {
+                    candidates.append((.xz01, wire))
+                }
             }
         }
         guard let fullBest = candidates.min(by: { $0.1.count < $1.1.count }) else { throw Failure("No full encoding fits the slot", "没有适合槽容量的完整编码") }
@@ -360,8 +465,13 @@ struct Window {
     mutating func next(_ wire: Data) -> Data {
         precondition(writable(wire))
         let end = min(sent+payload, wire.count)
-        var packet = fast ? Data([UInt8(truncatingIfNeeded: packets)]) : Data.word(sent)
-        packet.append(wire[sent..<end])
+        var packet = Data(capacity: (fast ? 1 : 4) + end - sent)
+        if fast {
+            packet.append(UInt8(truncatingIfNeeded: packets))
+        } else {
+            Swift.withUnsafeBytes(of: UInt32(sent).littleEndian) { packet.append(contentsOf: $0) }
+        }
+        packet.append(wire[(wire.startIndex + sent)..<(wire.startIndex + end)])
         ends.append(end); sent = end; packets += 1
         return packet
     }

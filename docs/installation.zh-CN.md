@@ -41,16 +41,34 @@ python -m esptool --chip esp32c3 -p PORT write-flash "@flash_args"
 
 ## 怎样切到 FBL
 
-**内嵌版或精简版**　先让应用正常启动，再按住 BOOT（GPIO9 拉低）至少 1.2 秒，松开后自动软复位进入维护。复位期间不要按住 BOOT，否则可能进入 ROM 下载模式。也可以在自己的维护菜单里调用 `fastota_request_restart()`，下次启动用 `fastota_take_request()` 一次性读取请求，完成待确认的首次启动检查后再进入维护。入口见 [main.c](../firmware/main/main.c)。
+**内嵌版或精简版**　应用正常启动后，在 115200 的本地 USB Serial/JTAG 控制台单独输入小写 `fbl` 后回车。也可以按住 BOOT（GPIO9 拉低）至少 1.2 秒，松开后自动软复位。复位时不要按住 BOOT。v1.1 示例默认开启 USB 命令，业务程序占用串口时可关闭 `CONFIG_FASTOTA_USB_COMMAND`。这两种入口都不会代替升级确认。
+
+业务程序可在可信任务中先关闭业务输出，确认应用已通过自检，再调用接口。
+
+```c
+#include "fastota.h"
+
+bool enter_maintenance(void) {
+    return fastota_enter_fbl();
+}
+```
+
+成功会立即软复位。拒绝时返回 false，例如中断上下文、升级已在运行、首次试启动待确认、运行槽与选中槽不一致。初装且 otadata 为空时可从 ota_0 请求。旧接口 `fastota_request_restart()` 仍可用，但不返回拒绝原因。应用启动时先调用 `fastota_watchdog_boot()`，再用 `fastota_take_request()` 读取并清除请求。请求只使用两个 RTC 内存字，要求软复位且槽位一致。完成首次启动检查后才进入普通维护模式。见 [main.c](../firmware/main/main.c)。
 
 **独立版**　首次安装须使用同一套包里的 TEST 引导程序。先将 GPIO3 拉低，再复位。释放 RESET 后继续拉低 GPIO3 至少 2 秒，再松开 GPIO3。要回到业务应用，保持 GPIO3 高电平复位。GPIO9 仍是升级确认键。参见[独立分区表](../firmware/partitions.fbl.csv)和[业务应用示例](../examples/application)。
 
 ## 更新与验证
 
-1. 用上位机搜索 `FastOTA-C3`，按标识确认开发板。系统可能暂时显示缓存的旧名称，例如 `nimble`。请按服务和设备标识核对，确认前再比对摘要。选 `ota/` 里的完整目标应用 `.bin`。需要时附加配套的 `.fxz`、`.dp2` 或 `.dp`。不要发送整片 Flash、引导程序、分区表或 `fastota_fbl.bin`。
+1. 用上位机搜索 `FastOTA-C3`，按标识确认开发板。系统可能暂时显示缓存的旧名称，例如 `nimble`。请按服务和设备标识核对，确认前再比对摘要。选 `ota/` 里的完整目标应用 `.bin`，默认自动压缩。老接收端没有兼容编码或压缩无收益时回退到原包。需要时附加配套的 `.fxz`、`.dp2` 或 `.dp`。不要发送整片 Flash、引导程序、分区表或 `fastota_fbl.bin`。
 2. 点击开始。板端打印 `FastOTA CONFIRM` 后，核对可信上位机和板端显示的 **16 位十六进制摘要**。一致时先松开 GPIO9，然后重新短按约 0.2 秒并松开。一直按住不会自动同意。摘要不一致时中止操作。
-3. 提交前可长按 GPIO9 约 1.2 秒取消。确认等候上限 120 秒，接收连续 30 秒没数据会中止。空闲或报错两分钟后自动退回应用。中断后重新确认并从头发送，板端会重新比较已写的扇区。
+3. 提交前可长按 GPIO9 约 1.2 秒取消。确认等候上限 120 秒，接收连续 30 秒没数据会中止。普通维护时空闲或报错两分钟后自动退回应用。故障恢复模式持续等待修复。中断后重新确认并从头发送，板端会重新比较已写的扇区。
 4. `READY` 表示已完成写入、独立回读校验和选槽。此时可立即请求重启，或等 8 秒自动重启。首次运行自检通过后，控制台才会打印 `FastOTA VALID`。若在提交瞬间掉线，先查实际启动槽和版本。试启动未确认就再次复位会触发回退。
+
+## 连续五次看门狗复位
+
+在每个业务应用启动时尽早调用 [`fastota_watchdog_boot()`](../firmware/components/fastota/include/fastota_watchdog.h)。示例开启任务和中断看门狗，主任务订阅任务看门狗，超时 5 秒触发 panic。只在业务循环正常推进时喂狗。启动后尚未执行到该接口就复位的故障无法在这里累计。新槽试启动未确认就失败时，仍由 ESP-IDF 立即回退。
+
+同一槽位、同一编译版本的任务、中断或其他看门狗复位连续累计。未满五次时，普通复位、换槽、换版本、断电或欠压会打断计数。第 5 次检查另一槽是否同项目、已确认且能通过 ESP-IDF 的镜像校验。通过后将故障槽标为 INVALID，重启到备用槽，保留原镜像。若无可用备用槽，接口返回 `FASTOTA_WATCHDOG_LIMIT`。此时必须保持业务输出关闭，只允许恢复。示例在热重启后仍留在恢复状态。无备用槽时隔离标志仅存 RTC，掉电后可能清除。独立版按前述 GPIO3 步骤进 TEST 加载器。见[回滚示意图](images/ota-guard.zh-CN.svg)、[看门狗配置](https://docs.espressif.com/projects/esp-idf/en/stable/esp32c3/api-reference/system/wdts.html)和[乐鑫 OTA 文档](https://docs.espressif.com/projects/esp-idf/en/stable/esp32c3/api-reference/system/ota.html)。
 
 ## 制包与集成
 

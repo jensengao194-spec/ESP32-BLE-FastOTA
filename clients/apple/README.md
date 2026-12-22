@@ -7,7 +7,7 @@ language (Chinese or English). No external Swift packages are required.
 ## 快速使用
 
 在 Mac 上运行下方构建命令，打开输出目录中的 FastOTA.app。点击“搜索”，按设备标识选择开发板。
-选择完整的 ESP32-C3 应用 .bin，按需添加 .dp/.dp2 差分和预生成的 .fxz 全镜像压缩旁路文件。默认自动选择设备支持且校验有效的最短编码。
+只选完整的 ESP32-C3 应用 .bin 即可，默认自动压缩。可选 .dp/.dp2 差分和预生成的 .fxz。支持 RV01 时，可在反向建链期间预压缩，最后仍按重连后的能力决定实际格式。
 反向连接需固件明确支持 RV01。点击“开始更新”，核对目标摘要前 16 位，按开发板实体键。
 提交前可以取消。READY 表示写入、校验和启动分区选择完成。此时可请求立即重启，
 否则设备在约 8 秒后重启。试启动、自检和最终确认需在设备端核实。连接中断后重新搜索，
@@ -41,7 +41,7 @@ supported CPU architecture or prepare a universal distribution separately.
 "$OUT/fastota" --check --bin app.bin
 "$OUT/fastota" --check --bin app.bin --delta app.dp2 --xz app.fxz
 "$OUT/fastota" --scan --timeout 15
-"$OUT/fastota" --device "$DEVICE_UUID" --bin app.bin --mode raw --window 64 --yes --reboot
+"$OUT/fastota" --device "$DEVICE_UUID" --bin app.bin --reboot
 "$OUT/fastota" --device "$DEVICE_UUID" --bin app.bin --delta update.dp2 --xz app.fxz --mode auto --turbo --yes
 ```
 
@@ -59,7 +59,13 @@ Compare the displayed SHA-256 prefix before pressing the physical button.
 | full | Shortest supported valid raw, ZL01, or XZ01 encoding; ignores difference sidecars |
 | delta | Require a valid matching DP01 or DP02 release sidecar |
 
-Auto may fall back to a full image. Use delta to forbid fallback. `--xz` can be
+A single `.bin` is enough. Auto uses a validated small patch first (up to
+one eighth of the target unless a smaller XZ sidecar was supplied). Otherwise
+it compares supported candidates. Use delta to forbid full-image fallback.
+With RV01 the sender can prepare the .bin on a worker queue during handoff.
+It still checks capabilities on the final connection before BEGIN.
+`PREPARE total` measures encoding and plan selection. `wait` measures the part
+after the final capability read. The offline preview assumes both codecs. `--xz` can be
 combined with `--delta`; the client compares both against the other supported
 full encodings and selects the smallest valid wire. `--check --bin app.bin --xz app.fxz`
 validates the XZ01 sidecar against that exact application. With `--delta`, the
@@ -69,8 +75,12 @@ session can compare it with the active board. The offline check never sends
 data and rejects incompatible transfer options.
 XZ01 validation checks the 68-byte wrapper, both SHA-256 digests, original
 length, single-stream framing, CRC32 flags/index, LZMA2-only filter and the
-2 MiB dictionary limit. It does not decode XZ on Apple platforms; the board
-validates decoding, final output and flash readback. All selected wire data,
+2 MiB dictionary limit. The sender uses [Apple Compression](https://developer.apple.com/documentation/compression/compression_lzma)
+to encode a local XZ stream. It adapts only the native single-block output
+for applications up to 2 MiB to [XZ with CRC32](https://tukaani.org/xz/xz-file-format.txt).
+It decodes both generated and supplied candidates locally and checks exact
+equality. Unsupported local formats fall back to ZL01 or RAW. The board also
+validates the output and independently reads back flash. All selected wire data,
 including forced full mode, must fit the reported slot capacity before BEGIN.
 Only use trusted application images and sidecars. See the
 [wire protocol](../../docs/protocol.md).

@@ -45,7 +45,9 @@ def build(profile, root, xmc_d=False):
         args += ["-D", "FASTOTA_BUILD_FBL=ON"]
     subprocess.run([*args, "build"], cwd=project, check=True)
     options = set(config.read_text().splitlines())
-    required = {"CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y"}
+    required = {"CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y", "CONFIG_BOOTLOADER_WDT_ENABLE=y",
+                "CONFIG_ESP_INT_WDT=y", "CONFIG_ESP_TASK_WDT_EN=y", "CONFIG_ESP_TASK_WDT_INIT=y",
+                "CONFIG_ESP_TASK_WDT_PANIC=y", "CONFIG_ESP_TASK_WDT_TIMEOUT_S=5"}
     if profile in ("fbl", "application"):
         required |= {"CONFIG_BOOTLOADER_APP_TEST=y", "CONFIG_BOOTLOADER_NUM_PIN_APP_TEST=3"}
     if profile in ("fbl", "embedded"):

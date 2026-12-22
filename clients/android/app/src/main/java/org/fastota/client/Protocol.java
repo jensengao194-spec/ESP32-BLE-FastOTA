@@ -150,7 +150,7 @@ final class Protocol {
         return new Plan(fullMode,full,skipped);
     }
 
-    private static void xzStream(byte[] p,int start,byte[] target) {
+    static void xzStream(byte[] p,int start,byte[] target) {
         int end=p.length;
         require(target.length>0 && start<=end-32,Fault.XZ);
         require((p[start]&255)==0xfd && (p[start+1]&255)==0x37 &&

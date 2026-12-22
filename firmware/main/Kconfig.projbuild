@@ -1,4 +1,12 @@
 menu "FastOTA demo"
+config FASTOTA_USB_COMMAND
+    bool "Accept the local fbl command on the demo USB console"
+    depends on ESP_CONSOLE_USB_SERIAL_JTAG && !FASTOTA_DEDICATED
+    default y
+    help
+        Accept a line containing fbl at the normal application prompt.
+        This requests maintenance only. The button still approves the image.
+        Disable when USB console access is untrusted or stdin is in use.
 config FASTOTA_BUTTON
     int "Active-low maintenance/confirmation button GPIO"
     range 0 21

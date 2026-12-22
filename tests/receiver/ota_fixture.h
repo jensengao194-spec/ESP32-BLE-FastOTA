@@ -14,8 +14,16 @@ typedef int portMUX_TYPE;
 
 typedef int esp_err_t;
 typedef uint32_t esp_ota_handle_t;
+#define RTC_NOINIT_ATTR
+typedef enum {
+    ESP_OTA_IMG_NEW, ESP_OTA_IMG_PENDING_VERIFY, ESP_OTA_IMG_VALID,
+    ESP_OTA_IMG_INVALID, ESP_OTA_IMG_ABORTED, ESP_OTA_IMG_UNDEFINED
+} esp_ota_img_states_t;
+typedef int esp_reset_reason_t;
+enum { ESP_RST_POWERON, ESP_RST_SW, ESP_RST_WDT, ESP_RST_PANIC, ESP_RST_BROWNOUT, ESP_RST_EXT,
+       ESP_RST_TASK_WDT, ESP_RST_INT_WDT, ESP_RST_DEEPSLEEP };
 enum {
-    ESP_OK, ESP_ERR_NO_MEM, ESP_ERR_OTA_VALIDATE_FAILED, ESP_FAIL,
+    ESP_OK, ESP_ERR_NO_MEM, ESP_ERR_OTA_VALIDATE_FAILED, ESP_FAIL, ESP_ERR_NOT_FOUND,
     ESP_PARTITION_TYPE_APP, ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_DATA_OTA,
     ESP_PARTITION_SUBTYPE_APP_OTA_0 = 16, ESP_PARTITION_SUBTYPE_APP_OTA_1
 };
@@ -28,6 +36,10 @@ static inline uint32_t esp_get_free_heap_size(void) {
     return getenv("TEST_SMALL_HEAP") ? 4096 : 180000;
 }
 void esp_restart(void);
+int esp_reset_reason(void);
+int xPortInIsrContext(void);
+int esp_ota_get_state_partition(const esp_partition_t *, esp_ota_img_states_t *);
+uint8_t esp_ota_get_app_partition_count(void);
 const esp_partition_t *esp_ota_get_running_partition(void);
 const esp_partition_t *esp_ota_get_boot_partition(void);
 const esp_partition_t *esp_ota_get_next_update_partition(const esp_partition_t *);
@@ -102,7 +114,15 @@ enum {
 typedef struct { unsigned bits; } ble_uuid_t;
 typedef struct { ble_uuid_t u; uint8_t value[16]; } ble_uuid128_t;
 #define BLE_UUID128_INIT(...) {{128}, {__VA_ARGS__}}
-struct os_mbuf { uint16_t len; uint8_t data[512]; };
+struct os_mbuf {
+    uint16_t len;
+    uint8_t data[512];
+    const struct os_mbuf *next;
+    uint16_t declared;
+};
+#define om_data data
+#define om_len len
+#define OS_MBUF_PKTLEN(m) ((m)->declared ? (m)->declared : (m)->len)
 struct ble_gatt_access_ctxt { int op; struct os_mbuf *om; };
 struct ble_gatt_chr_def {
     const ble_uuid_t *uuid;
@@ -146,11 +166,22 @@ int ble_npl_callout_init(struct ble_npl_callout *, void *, void (*)(struct ble_n
 int ble_gap_set_data_len(uint16_t, uint16_t, uint16_t);
 int ble_gap_set_prefered_le_phy(uint16_t, uint8_t, uint8_t, uint16_t);
 int ble_gap_update_params(uint16_t, const struct ble_gap_upd_params *);
-static inline int ble_hs_mbuf_to_flat(const struct os_mbuf *om, void *dst, uint16_t cap, uint16_t *n) {
-    if (om->len > cap)
-        return -1;
-    memcpy(dst, om->data, *n = om->len);
-    return 0;
+static inline int os_mbuf_copydata(const struct os_mbuf *om, unsigned off, unsigned n, void *dst) {
+    uint8_t *to = dst;
+    for (; om && n; om = om->next) {
+        if (off >= om->len) {
+            off -= om->len;
+            continue;
+        }
+        unsigned count = om->len - off;
+        if (count > n)
+            count = n;
+        memcpy(to, om->data + off, count);
+        to += count;
+        n -= count;
+        off = 0;
+    }
+    return n ? -1 : 0;
 }
 static inline int os_mbuf_append(struct os_mbuf *om, const void *src, size_t n) {
     assert(om->len + n <= sizeof om->data);
@@ -162,11 +193,13 @@ static inline int os_mbuf_append(struct os_mbuf *om, const void *src, size_t n) 
 #define EXPECT_BOARD 0xc3
 #define TEST_VERSION "test-version"
 #define WRONG_PRODUCT "other_target"
-typedef struct { char project_name[32]; } esp_app_desc_t;
+typedef struct { char project_name[32]; uint8_t app_elf_sha256[32]; } esp_app_desc_t;
 static inline const esp_app_desc_t *esp_app_get_description(void) {
-    static const esp_app_desc_t demo = {"fastota_demo"};
+    static const esp_app_desc_t demo = {.project_name = "fastota_demo"};
     return &demo;
 }
+int esp_ota_get_partition_description(const esp_partition_t *, esp_app_desc_t *);
+int esp_ota_mark_app_invalid_rollback_and_reboot(void);
 typedef uint32_t esp_partition_mmap_handle_t;
 #define ESP_PARTITION_MMAP_DATA 0
 int esp_partition_mmap(const esp_partition_t *, size_t, size_t, int, const void **, esp_partition_mmap_handle_t *);

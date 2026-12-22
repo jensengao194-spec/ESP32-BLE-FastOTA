@@ -1,4 +1,4 @@
-set(sources fastota.c)
+set(sources fastota.c fastota_watchdog.c)
 if(CONFIG_FASTOTA_XZ)
     list(APPEND sources xz/xz_dec_lzma2.c xz/xz_dec_stream.c fastota_crc32.c)
 endif()

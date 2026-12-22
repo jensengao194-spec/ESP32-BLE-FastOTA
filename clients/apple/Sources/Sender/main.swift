@@ -8,7 +8,7 @@ fastota --check --bin APP.bin [--xz APP.fxz] [--delta PATCH.dp2]
 fastota --device UUID --bin APP.bin [--delta PATCH.dp2] [--xz APP.fxz] [--mode auto|raw|full|delta]
         [--window 1..64] [--timeout 15] [--yes] [--reboot] [--turbo]
 UUID = CoreBluetooth peripheral identifier from --scan. Timeout is for discovery only.
---xz supplies a pre-generated XZ01 full-image sidecar and can be combined with --delta.
+Auto compression is on by default. A .bin alone is enough. --xz and --delta are optional.
 --yes skips the local prompt only. Always press the physical button on the board.
 --turbo negotiates RV01. --reboot sends 05 after READY. Ctrl-C cancels before commit. --check runs offline.
 """
@@ -52,6 +52,7 @@ if scan {
                 let wire = try XZ01Sidecar.validate(xz, for: image)
                 log("XZ01 sidecar valid; wire=\(wire) bytes")
             }
+            log(try XZ01Sidecar.preview(image, sidecar: xz))
             exit(0)
         }
     } catch { die(error.localizedDescription) }

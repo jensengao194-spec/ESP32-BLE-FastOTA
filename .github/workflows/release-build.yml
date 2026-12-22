@@ -132,7 +132,7 @@ jobs:
         run: |
           ./test.sh
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-36" "build-tools;35.0.0" "build-tools;36.0.0"
-          gradle --no-daemon :app:lintDebug :app:assembleDebug
+          gradle --no-daemon :app:checkCompression :app:lintDebug :app:assembleDebug
           apk=app/build/outputs/apk/debug/app-debug.apk
           "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --verbose "$apk"
           cp "$apk" FastOTA-Android-debug.apk

@@ -79,6 +79,57 @@ def chain(path):
                                  ("begin_ready_s", "begin_valid_s", "cli_launch_valid_s")))
 
 
+def check_v11(data):
+    apps = load(data / "v1.1-app.csv")
+    check(len(apps) == 7, apps)
+    for item in apps:
+        check_rate(item)
+        check(item["trial_boot"] == "VALID" and item["usb_verify"] == "match", item)
+        check(item["encoding"] == "XZ01" and 0 < int(item["wire_bytes"]) < int(item["target_bytes"]), item)
+        check(0 < float(item["receive_finish_s"]) + float(item["finish_ready_s"]) <=
+              float(item["begin_ready_s"]), item)
+        check(int(item["first_last_us"]) + int(item["drain_us"]) + int(item["verify_commit_us"]) <=
+              float(item["begin_ready_s"]) * 1e6, item)
+    for target, link, count in [("embedded", "direct", 3), ("embedded", "RV01", 3), ("minimal", "RV01", 1)]:
+        runs = [r for r in apps if (r["target"], r["link"]) == (target, link)]
+        check(sorted(int(r["trial"]) for r in runs) == list(range(1, count + 1)), runs)
+        check(len({(r["target_bytes"], r["wire_bytes"]) for r in runs}) == 1, runs)
+        print("Single .bin", target, link, count, "median seconds", median(float(r["begin_ready_s"]) for r in runs))
+
+    for profile in ("v1.1-generic", "v1.1-xmc-d"):
+        path = data / (profile + ".csv")
+        matrix(path)
+        rows = load(path)
+        check(len(rows) == 12, profile)
+        for name in ("entropy", "code", "lookup", "update"):
+            runs = [r for r in rows if r["workload"] == name]
+            check(sorted(int(r["trial"]) for r in runs) == [1, 2, 3], runs)
+        for r in rows:
+            check(int(r["target_bytes"]) == 1894 * 1024 and int(r["max_packets_in_flight_receiver"]) <= 64, r)
+            check(int(r["first_last_us"]) + int(r["verify_commit_us"]) <=
+                  float(r["begin_ready_s"]) * 1e6, r)
+    radio = load(data / "v1.1-radio.csv")
+    check(len(radio) == 9, radio)
+    for r in radio:
+        seconds = check_rate(r)
+        n, count, value = (int(r[k]) for k in ("rx_bytes", "rx_calls", "att_value_bytes"))
+        check(n == 1894 * 1024 and count == (n + value - 1) // value and int(r["sequence_errors"]) == 0, r)
+        check(abs((n - count) / seconds / 1000 - float(r["body_kB_s"])) <= .001, r)
+    print("RAM-only median and peak kB/s", median(float(r["wire_kB_s"]) for r in radio),
+          max(float(r["wire_kB_s"]) for r in radio))
+    cases = load(data / "v1.1-watchdog.csv")
+    check(len(cases) == 5, cases)
+    for r in cases:
+        check(int(r["task_wdt_resets"]) == (10 if r["scenario"] == "both stall" else 5), r)
+        check(r["usb_verified"] == "match", r)
+        if r["scenario"] == "rollback":
+            check(r["initial_slot"] != r["active_slot"] and r["mode"] == "application", r)
+            check(r["state_" + r["initial_slot"]] == "INVALID" and r["state_" + r["active_slot"]] == "VALID", r)
+        else:
+            check(r["mode"] == "FBL", r)
+    print("Watchdog: five cases including both rollback directions and recovery")
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--data", type=Path, default=HERE / "results")
@@ -96,3 +147,4 @@ if __name__ == "__main__":
     print(f"\ndedicated / {len(dedicated)} VALID boots with application and TEST readback")
     summary(args.data / "radio.csv", "series")
     summary(args.data / "experiments.csv", "build")
+    check_v11(args.data)

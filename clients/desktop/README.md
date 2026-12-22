@@ -1,6 +1,6 @@
 # FastOTA desktop
 
-Windows、Linux、macOS 共用 Python 3.11+ 传输引擎。图形界面支持中英文，命令行可单独安装。升级只使用 BLE。先用 `--simulate` 运行离线示例，实板请先扫描，再按设备 ID 选择。核对窗口与板上显示的 16 位摘要，按实体确认键。READY 表示已校验并选定启动分区，首次启动自检需另行确认。
+Windows、Linux、macOS 共用 Python 3.11+ 传输引擎。图形界面支持中英文，命令行可单独安装。升级只使用 BLE。默认自动压缩，直接选择完整的应用 .bin 即可。先用 `--simulate` 运行离线示例，实板请先扫描，再按设备 ID 选择。核对窗口与板上显示的 16 位摘要，按实体确认键。READY 表示已校验并选定启动分区，首次启动自检需另行确认。
 
 ## Install and run
 
@@ -17,6 +17,7 @@ The GUI follows the system language and has a language switch. Scan, choose a sp
 
 ```sh
 python -m fastota --scan
+python -m fastota --device "ID_FROM_SCAN" --bin app.bin --reboot
 python -m fastota --device "ID_FROM_SCAN" --bin app.bin --delta app.dp2 --xz app.fxz --mode auto --window 64 --yes --reboot
 ```
 

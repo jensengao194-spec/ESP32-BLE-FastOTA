@@ -2,6 +2,11 @@
 
 #include <stdbool.h>
 #include <stdint.h>
+#include "fastota_watchdog.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
 
 /* Exclusive maintenance mode only. Call from one application task, after NVS
  * initialization and instead of starting the normal BLE transport. */
@@ -24,7 +29,20 @@ void fastota_snapshot(uint8_t status[20], uint8_t digest[32]);
 bool fastota_approve(const uint8_t digest[32]);
 void fastota_cancel(void);
 
-/* A one-shot software request. Check it at startup after handling any
- * pending first-boot self-test. No NVS writes and no new partition. */
-void fastota_request_restart(void);
+/* Embedded/minimal only. Call from a trusted application task with outputs
+ * safe, after first-boot validation. Success restarts into the FBL and does
+ * not return. A rejected request returns false without changing the boot
+ * slot. This never approves an update. */
+bool fastota_enter_fbl(void);
+
+/* Consume once early on every boot, before starting other BLE users. Finish
+ * the normal trial health checks before starting the maintenance loop.
+ * Only the requesting slot may consume the request after a software reset. */
 bool fastota_take_request(void);
+
+/* Legacy entry point. Same checks as fastota_enter_fbl(), no error result. */
+void fastota_request_restart(void);
+
+#ifdef __cplusplus
+}
+#endif

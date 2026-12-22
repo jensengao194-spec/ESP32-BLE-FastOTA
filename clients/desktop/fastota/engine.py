@@ -184,6 +184,8 @@ class Session:
         require(window > 0 and payload > 0, "Invalid window or payload")
         self.emit("receive", payload=payload, window=window, maximum=self.port.maximum)
         pending = deque()
+        wire = memoryview(data)
+        ready = getattr(self.port, "write_without_response_ready", None)
         ack = sequence = 0
         response_mode = False
         last_report = 0
@@ -213,11 +215,8 @@ class Session:
                     )
                     last_report = now
                 continue
-            head = bytes([sequence & 255]) if fast else struct.pack("<I", self.sent)
-            chunk = data[self.sent : self.sent + payload]
             async with asyncio.timeout(10):
                 use_response = response_mode
-                ready = getattr(self.port, "write_without_response_ready", None)
                 if response_mode and callable(ready) and ready():
                     response_mode = use_response = False
                 # A packet awaiting cumulative ACK never changes write method.
@@ -252,12 +251,17 @@ class Session:
                     response_mode = use_response = True
                 if not self.queue.empty():
                     continue
-                self.sent += len(chunk)
+                # Only assemble a packet after host credits and queued status
+                # are settled. The slice is a view; only the final packet owns bytes.
+                end = min(self.sent + payload, self.total)
+                head = bytes([sequence & 255]) if fast else struct.pack("<I", self.sent)
+                packet = head + wire[self.sent : end]
+                self.sent = end
                 pending.append(self.sent)
                 sequence += 1
                 if use_response:
-                    await self.port.write_response(head + chunk)
+                    await self.port.write_response(packet)
                 else:
-                    await self.port.write(head + chunk)
+                    await self.port.write(packet)
             if sequence % 16 == 0:
                 await asyncio.sleep(0)

@@ -1,0 +1,6 @@
+scenario,initial_slot,task_wdt_resets,active_slot,state_A,state_B,mode,usb_verified
+rollback,B,5,A,VALID,INVALID,application,match
+rollback,A,5,B,INVALID,VALID,application,match
+missing peer,B,5,B,blank,VALID,FBL,match
+corrupt peer,B,5,B,VALID,VALID,FBL,match
+both stall,B,10,A,VALID,INVALID,FBL,match

@@ -117,11 +117,16 @@ struct SenderView: View {
             }.disabled(!editable)
             panel(tr("Transfer", "传输设置"), symbol: "slider.horizontal.3") {
                 Picker(tr("Mode", "模式"), selection: $mode) {
-                    Text(tr("Auto", "自动")).tag(Mode.auto)
+                    Text(tr("Auto", "自动压缩")).tag(Mode.auto)
                     Text(tr("Raw", "原始")).tag(Mode.raw)
                     Text(tr("Full", "完整镜像")).tag(Mode.full)
                     Text(tr("Delta", "差分")).tag(Mode.delta)
                 }.pickerStyle(.segmented).labelsHidden()
+                if mode == .auto {
+                    Text(tr("Choose a .bin. Compression is automatic when supported.",
+                            "选择 .bin 即可，设备支持时会自动压缩。"))
+                        .font(.caption).foregroundStyle(.secondary)
+                }
                 Stepper(value: $window, in: 1...64) {
                     HStack { Text(tr("Packet window", "发送窗口")); Text("\(window)").monospacedDigit().bold() }
                 }

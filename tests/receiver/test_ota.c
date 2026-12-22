@@ -1,5 +1,6 @@
 #include "fastota.h"
 #include "ota_fixture.h"
+#include "../../firmware/main/fbl_command.h"
 #include <stdio.h>
 #include <zlib.h>
 
@@ -145,9 +146,83 @@ static void connect_peer(void) {
 }
 
 int64_t esp_timer_get_time(void) { return clock_us; }
+static bool entry_test, isr;
+static int reset_reason, state_rc;
+static esp_ota_img_states_t app_state = ESP_OTA_IMG_VALID;
+int esp_reset_reason(void) { return reset_reason; }
+int xPortInIsrContext(void) { return isr; }
+int esp_ota_get_state_partition(const esp_partition_t *p, esp_ota_img_states_t *state) {
+    assert(!isr && p == &slots[running]);
+    *state = app_state;
+    return state_rc;
+}
 void esp_restart(void) {
-    assert(!in_callback && boot != running);
+    assert(!in_callback && !isr && (entry_test ? boot == running : boot != running));
     ++restarts;
+}
+
+static void test_entry(void) {
+    uint8_t matched = 0;
+    unsigned commands = 0;
+    const char input[] = "fbl\r\nxfbl\nfbl!\nFBLo\n\nfbl\nf\0bl\nfbl\rfbl";
+    for (size_t i = 0; i < sizeof input - 1; ++i)
+        commands += fbl_command_byte(&matched, input[i]);
+    assert(commands == 3 && matched == 3);
+    for (int i = 0; i < 1024; ++i)
+        assert(!fbl_command_byte(&matched, 'f'));
+    assert(!fbl_command_byte(&matched, '\n'));
+
+    entry_test = true;
+    reset_reason = ESP_RST_SW;
+    assert(!fastota_take_request());
+    isr = true;
+    assert(!fastota_enter_fbl());
+    isr = false;
+    boot ^= 1;
+    assert(!fastota_enter_fbl());
+    boot = running;
+    state_rc = ESP_FAIL;
+    assert(!fastota_enter_fbl());
+    state_rc = ESP_OK;
+    for (int state = ESP_OTA_IMG_NEW; state <= ESP_OTA_IMG_ABORTED; ++state) {
+        if (state == ESP_OTA_IMG_VALID)
+            continue;
+        app_state = state;
+        assert(!fastota_enter_fbl() && !fastota_take_request());
+    }
+    assert(!restarts);
+    app_state = ESP_OTA_IMG_VALID;
+    assert(fastota_enter_fbl() && restarts == 1);
+    assert(fastota_take_request() && !fastota_take_request());
+    fastota_request_restart();
+    assert(restarts == 2 && fastota_take_request() && !fastota_take_request());
+    state_rc = ESP_ERR_NOT_FOUND;
+    assert(fastota_enter_fbl() == (running == 0));
+    assert(fastota_take_request() == (running == 0));
+    state_rc = ESP_OK;
+    assert(fastota_enter_fbl());
+    running ^= 1;
+    boot = running;
+    assert(!fastota_take_request());
+    running ^= 1;
+    boot = running;
+    assert(!fastota_take_request());
+    assert(fastota_enter_fbl());
+    app_state = ESP_OTA_IMG_PENDING_VERIFY;
+    assert(!fastota_take_request());
+    app_state = ESP_OTA_IMG_VALID;
+    assert(!fastota_take_request());
+    const int resets[] = {ESP_RST_POWERON, ESP_RST_WDT, ESP_RST_PANIC, ESP_RST_BROWNOUT, ESP_RST_EXT};
+    for (unsigned i = 0; i < sizeof resets / sizeof *resets; ++i) {
+        assert(fastota_enter_fbl());
+        reset_reason = resets[i];
+        assert(!fastota_take_request());
+        reset_reason = ESP_RST_SW;
+        assert(!fastota_take_request());
+    }
+    assert(!begins && !writes && !selections);
+    restarts = 0;
+    entry_test = false;
 }
 const esp_partition_t *esp_ota_get_running_partition(void) { return &slots[running]; }
 const esp_partition_t *esp_ota_get_boot_partition(void) { return &slots[boot]; }
@@ -242,7 +317,7 @@ int esp_partition_get_sha256(const esp_partition_t *p, uint8_t *out) {
 int esp_partition_mmap(const esp_partition_t *p, size_t off, size_t size, int kind, const void **ptr,
                        esp_partition_mmap_handle_t *map) {
     assert(!in_callback && !mapped && p == &slots[1 - running] && !off && size == SIZE && !kind);
-    if (fault == BAD_MAP)
+    if (fault == BAD_MAP || getenv("TEST_NO_MAP"))
         return ESP_ERR_NO_MEM;
     *ptr = flash;
     *map = 1234;
@@ -291,6 +366,18 @@ int esp_ota_set_boot_partition(const esp_partition_t *p) {
 }
 
 static int access_chr(unsigned ch, unsigned conn, struct os_mbuf *om) {
+    // Fragment both prefixes and payloads. Vary split points independently
+    // of the receiver ring boundaries, including an empty leading mbuf.
+    static unsigned split_at;
+    struct os_mbuf head, tail;
+    if (ch < STATUS && om && !om->declared && om->len && getenv("TEST_MBUF_CHAIN")) {
+        unsigned split = split_at++ % om->len;
+        head = (struct os_mbuf){.len = split, .declared = om->len, .next = &tail};
+        tail = (struct os_mbuf){.len = om->len - split};
+        memcpy(head.data, om->data, split);
+        memcpy(tail.data, om->data + split, tail.len);
+        om = &head;
+    }
     struct ble_gatt_access_ctxt ctx = {
         .op = ch >= STATUS ? BLE_GATT_ACCESS_OP_READ_CHR : BLE_GATT_ACCESS_OP_WRITE_CHR, .om = om};
     in_callback = true;
@@ -411,6 +498,18 @@ static void failures(void) {
     expect_failure(3);
     assert(!begins && !writes);
 
+    struct os_mbuf short_chain = {.len = 2, .declared = 20, .data = {1, 0}};
+    assert(access_chr(CONTROL, CONN, &short_chain) == BLE_ATT_ERR_INVALID_ATTR_VALUE_LEN);
+    expect_failure(2);
+    begin(480);
+    assert(access_chr(DATA, CONN, &short_chain) == BLE_ATT_ERR_INVALID_ATTR_VALUE_LEN);
+    expect_failure(2);
+    begin(480);
+    short_chain.len = 10;
+    short_chain.data[0] = 0;
+    assert(access_chr(DATA, CONN, &short_chain) == BLE_ATT_ERR_INVALID_ATTR_VALUE_LEN);
+    expect_failure(2);
+
     headers(480);
     approve();
     fault = BAD_BEGIN;
@@ -506,6 +605,8 @@ static void failures(void) {
 
     // No FINISH command. A bad first sector must stop an incomplete image.
     for (int fi = CORRUPT_WRITE; fi <= BAD_READ; ++fi) {
+        if (fi == BAD_READ && !getenv("TEST_NO_MAP"))
+            continue; // The mapped path has no flash read API call here.
         begin(8192);
         for (unsigned i = 0; i < 18; ++i)
             assert(!packet(i * 240, image + i * 240, 240));
@@ -607,9 +708,72 @@ static void transfer(unsigned total, unsigned payload) {
            running, boot, total, payload, packets, writes - w0, notifications - n0, running ? "auto" : "cmd5");
 }
 
-// Feed ZL01 and DP01 through real GATT callbacks with the same Flash mocks as raw OTA.
+// Reach the second turn of the original ring before presenting a full
+// flight. Stop the writer while the host task grants credits, then either
+// cancel or complete under sustained backpressure.
+static void raw_burst(unsigned fragment, bool cancel) {
+    const unsigned bank = CONFIG_BT_NIMBLE_ATT_PREFERRED_MTU >= 498 ? 32768 : 16384;
+    unsigned total = bank * 6 + 117, sent = 0, ack = 0, seq = 0, ends[64], oldest = 0;
+    uint8_t status[20], shown[32];
+    struct os_mbuf first = {.len = 20, .data = {0x81}}, second = {.len = 18, .data = {2}};
+    sha(image, total, digest);
+    memcpy(first.data + 1, &total, 4);
+    memcpy(first.data + 5, digest, 15);
+    memcpy(second.data + 1, digest + 15, 17);
+    mtu(CONFIG_BT_NIMBLE_ATT_PREFERRED_MTU);
+    assert(!access_chr(CONTROL, CONN, &first) && !access_chr(CONTROL, CONN, &second));
+    fastota_snapshot(status, shown);
+    assert(fastota_approve(shown));
+    fastota_poll();
+    bool ahead = false;
+    for (unsigned step = 0; ack < total; ++step) {
+        assert(step < 256);
+        unsigned stop = sent < bank ? sent + 4096 : total;
+        while (sent < stop && seq - oldest < 64) {
+            unsigned n = stop - sent < fragment ? stop - sent : fragment;
+            struct os_mbuf packet = {.len = n + 1};
+            packet.data[0] = (uint8_t)seq;
+            memcpy(packet.data + 1, image + sent, n);
+            assert(!access_chr(DATA, CONN, &packet));
+            sent += n;
+            ends[seq++ % 64] = sent;
+        }
+        clock_us += 5000;
+        fastota_poll();
+        host_step(NULL);
+        fastota_snapshot(status, shown);
+        unsigned next = u32(status + 4);
+        assert(status[1] == FASTOTA_RECEIVE && ack <= next && next <= sent);
+        if (next > used && !getenv("TEST_SMALL_HEAP"))
+            ahead = true;
+        if (next == total)
+            assert(used == total && !memcmp(image, flash, total));
+        ack = next;
+        while (oldest < seq && ends[oldest % 64] <= ack)
+            ++oldest;
+        if (cancel && sent > bank) {
+            assert(ahead == !getenv("TEST_SMALL_HEAP"));
+            fastota_cancel();
+            expect_failure(3);
+            return;
+        }
+    }
+    assert(!cancel && ahead == !getenv("TEST_SMALL_HEAP"));
+    assert(!command(3));
+    fastota_poll();
+    fastota_snapshot(status, shown);
+    assert(status[1] == FASTOTA_READY && boot != running && !mapped && !open_handle);
+    puts("PASS raw burst, second-turn growth, cancellation, monotonic credits and last-byte fence");
+}
+
 static void compact_transfer(unsigned size) {
     const unsigned fragment = CONFIG_BT_NIMBLE_ATT_PREFERRED_MTU - 4;
+    if (getenv("TEST_BURST")) {
+        raw_burst(fragment, true);
+        memset(flash, 0, sizeof flash);
+        raw_burst(fragment, false);
+        return;
+    }
     struct os_mbuf info = {0};
     assert(!access_chr(5, CONN, &info) && info.len == 10 && !memcmp(info.data, "FT01", 4));
     sha(image, size, digest);
@@ -812,6 +976,7 @@ static void vector_transfer(unsigned total, unsigned payload, char **argv) {
 int main(int argc, char **argv) {
     assert(argc >= 3);
     running = boot = (unsigned)atoi(argv[1]);
+    test_entry();
     unsigned payload = (unsigned)atoi(argv[2]);
     unsigned total = payload == 113 ? SIZE : 32784;
     for (unsigned i = 288; i < total; ++i)
@@ -831,6 +996,7 @@ int main(int argc, char **argv) {
     assert(!fastota_start());
     slots[1 - running].address = running ? 0x10000 : 0x200000;
     assert(fastota_start() && !fastota_start());
+    assert(!fastota_enter_fbl() && !restarts && !fastota_take_request());
     ble_hs_cfg.sync_cb();
     host_step(NULL);
     connect_peer();

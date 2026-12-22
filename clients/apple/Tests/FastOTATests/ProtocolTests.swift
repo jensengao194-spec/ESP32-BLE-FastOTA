@@ -151,8 +151,24 @@ final class ProtocolTests: XCTestCase {
         resealWireDigest(&bad)
         let fallback = try Transfer(fw, deltaSidecar: nil, xzSidecar: bad, mode: .auto,
                                     caps: Capabilities(product: "demo", xz: true), capacity: fw.size)
-        XCTAssertEqual(fallback.encoding, .raw)
+        XCTAssertEqual(fallback.encoding, .xz01)
         XCTAssertThrowsError(try XZ01Sidecar.validate(bad, for: fw))
+        let caps = Capabilities(product: fw.product, zlib: true, xz: true)
+        let built = try Transfer(fw, deltaSidecar: nil, xzSidecar: nil, mode: .auto,
+                                 caps: Capabilities(product: fw.product, xz: true), capacity: fw.size)
+        XCTAssertEqual(built.encoding, .xz01)
+        XCTAssertEqual(built.wire, fallback.wire)
+        XCTAssertLessThan(built.wire.count, fw.size)
+        let generated = Data("XZ01".utf8) + fw.digest + built.wire.digest + built.wire
+        XCTAssertEqual(try XZ01Sidecar.validate(generated, for: fw), built.wire.count)
+        var corrupt = generated
+        corrupt[72+30] ^= 1
+        resealWireDigest(&corrupt)
+        XCTAssertThrowsError(try XZ01Sidecar.validate(corrupt, for: fw))
+        XCTAssertEqual(try Transfer(fw, deltaSidecar: nil, xzSidecar: nil, mode: .raw,
+                                    caps: caps, capacity: fw.size).encoding, .raw)
+        XCTAssertEqual(XZ01Sidecar.encode(Data(count: (2 << 20) + 1)), nil)
+        XCTAssertEqual(XZ01Sidecar.encode(Data()), nil)
     }
     func testDelta() throws {
         let fw = try Firmware(image()), base = Data(repeating: 7, count: 32)
@@ -188,7 +204,7 @@ final class ProtocolTests: XCTestCase {
         }
     }
     func testWindow() throws {
-        let wire = Data(repeating: 0xaa, count: 128000)
+        let wire = Data((0..<128009).map { UInt8(truncatingIfNeeded: $0) }).dropFirst(9)
         for fast in [true,false] {
             var w = Window(fast: fast, requested: 64)
             try w.update(status(ack: 0), mtu: 244)
@@ -199,6 +215,7 @@ final class ProtocolTests: XCTestCase {
                 let packet = w.next(wire)
                 XCTAssertEqual(packet.count, 244)
                 XCTAssertEqual(packet.le(0,fast ? 1 : 4), fast ? i : i*n)
+                XCTAssertEqual(packet.suffix(n), wire.dropFirst(i*n).prefix(n))
             }
             XCTAssertFalse(w.writable(wire))
             try w.update(status(ack: n-1), mtu: 244)
@@ -211,7 +228,9 @@ final class ProtocolTests: XCTestCase {
             while w.sent < wire.count {
                 try w.update(status(ack: w.sent, window: 1), mtu: 244)
                 let seq = UInt8(truncatingIfNeeded: w.packets)
+                let pos = w.sent
                 let packet = w.next(wire)
+                XCTAssertEqual(packet.dropFirst(fast ? 1 : 4), wire.dropFirst(pos).prefix(n))
                 if fast { XCTAssertEqual(packet.first, seq) }
                 XCTAssertFalse(w.writable(wire))
             }

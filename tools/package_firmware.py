@@ -107,10 +107,14 @@ def bundle(outputs, profile):
         "The factory folder is for a blank development board only. Back up any existing contents.\n"
         "It replaces the bootloader, partition table, app and boot selection. Use only files from this profile.\n"
         "From factory/ with esptool v5: python -m esptool --chip esp32c3 -p PORT write-flash @flash_args\n"
-        "For a Bluetooth update, choose only the application .bin in ota/ and its optional .fxz.\n"
+        "For BLE updates, choose only the application .bin in ota/. Compression is automatic. A .fxz is optional.\n"
         + ("Enter the dedicated loader by holding GPIO3 low while resetting for 2 s, then release.\n"
-           if dedicated else "After boot, hold GPIO9 low for 1.2 s and release to restart into the loader.\n")
+           if dedicated else "After boot, hold GPIO9 low for 1.2 s and release to restart into the loader.\n"
+           + ("Or type fbl and press Enter on the local USB Serial/JTAG console (115200).\n"
+              if "CONFIG_FASTOTA_USB_COMMAND=y" in settings else ""))
         + "Keep GPIO9 released during reset. Compare the digest on a trusted console. Tap GPIO9 to approve.\n"
+        "A trial must pass self-test. Five consecutive watchdog resets on a confirmed application\n"
+        "trigger rollback to a validated slot if available. Keep wired recovery available.\n"
         "READY means selected. Wait for VALID on the USB console after restart.\n"
     ).encode()
     return content

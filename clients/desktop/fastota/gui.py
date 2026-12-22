@@ -282,8 +282,8 @@ class Window(QWidget):
         self.mode.clear()
         self.mode.addItems(
             t(
-                ["自动选择", "原始 RAW", "仅 ZL01", "完整固件", "仅差分"],
-                ["Automatic", "Raw", "ZL01 only", "Full image", "Delta only"],
+                ["自动压缩", "原始 RAW", "仅 ZL01", "完整固件", "仅差分"],
+                ["Auto compress", "Raw", "ZL01 only", "Full image", "Delta only"],
             )
         )
         self.mode.setCurrentIndex(index)
@@ -454,7 +454,7 @@ class Window(QWidget):
 
 
 FONT_DIR = Path(__file__).resolve().parent / "fonts"
-TEXT_CHECK = "FastOTA 0123456789 简体中文 选择文件 蓝牙固件升级确认"
+TEXT_CHECK = "FastOTA 0123456789 简体中文 选择文件 自动压缩 蓝牙固件升级确认"
 
 
 def can_render(font):

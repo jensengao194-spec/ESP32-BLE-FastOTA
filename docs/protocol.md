@@ -29,13 +29,33 @@ Use a complete ESP-IDF C3 application .bin only. Validate the ESP image magic e9
 
 ### Acknowledgements and interruption
 
-The cumulative ACK is a flow-control credit. A compressed stream can be
-acknowledged while part of it is still staged in the receive FIFO. The
+The cumulative ACK is a flow-control credit. A compressed stream or a
+buffered FT01 raw stream can be acknowledged while part of it is still
+staged in the receive FIFO. The
 receiver reserves space for a full flight of packets. It withholds the
 last byte until reconstruction, writing and immediate readback have all
 completed. Only READY indicates final readback, image validation and slot
 selection. After an interrupted session always restart from byte zero.
 The device compares already matching sectors again before skipping them.
+
+As of v1.1, the normal data callback reads the prefix from the NimBLE
+mbuf and copies each payload byte once into the flash writer or decoder
+queue. A fragmented header uses at most four temporary bytes. The
+callback never erases flash, waits for a write, or retains a host mbuf.
+For large FT01 raw images the writer can attach another 16 KiB bank
+(32 KiB with MTU 498) once at least 6 KiB is waiting and live data fits
+in one ring turn. The extra bank is optional and leaves 24 KiB of heap
+headroom at the allocation check. Either bank can supply the writer
+directly. Credits never decrease. A failed allocation keeps normal
+write-and-readback flow control. Minimal disables the additional bank.
+
+The local USB line `fbl` belongs to the embedded/minimal demo, outside
+this GATT protocol. No new remote command, automatic approval or change
+to the wire format is required.
+
+## Default selection
+
+The user selects the original application `.bin`. Senders negotiate capabilities before BEGIN. Auto mode can reuse a validated `.fxz` or prepare a compatible XZ01 or ZL01 stream from the application in memory. The original size and digest are always those of the uncompressed image. Prefer a matching small delta when provided. Use RAW on a legacy receiver or if no full codec saves bytes. Explicit delta-only mode must fail before BEGIN if there is no usable patch. Never infer support from a version number, an advertisement or a matching filename.
 
 ## XZ01 compressed full image
 

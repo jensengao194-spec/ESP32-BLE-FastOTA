@@ -17,8 +17,6 @@ typedef struct {
     Decoder *decoder;
 #ifdef CONFIG_FASTOTA_XZ
     struct xz_dec *xz;
-    const void *history;
-    esp_partition_mmap_handle_t mapping;
     uint8_t header_bytes;
     bool history_fault;
 #endif
@@ -40,7 +38,7 @@ typedef struct {
     OtaInflate state;
     Decoder decoder;
     uint8_t dictionary[DICTIONARY];
-    uint8_t fallback[4096];
+    uint8_t fallback[];
 } DeflateWorkspace;
 #ifdef CONFIG_FASTOTA_XZ
 typedef struct {
@@ -49,7 +47,7 @@ typedef struct {
 } XzWorkspace;
 #endif
 
-static OtaInflate *decoder_create(bool xz) {
+static OtaInflate *decoder_create(bool xz, bool delta) {
 #ifdef CONFIG_FASTOTA_XZ
     if (xz) {
         XzWorkspace *w = calloc(1, sizeof *w);
@@ -62,7 +60,7 @@ static OtaInflate *decoder_create(bool xz) {
     if (xz)
         return NULL;
 #endif
-    DeflateWorkspace *w = calloc(1, sizeof *w);
+    DeflateWorkspace *w = calloc(1, sizeof *w + (delta ? 4096 : 0));
     if (!w)
         return NULL;
     w->state.decoder = &w->decoder;
@@ -92,8 +90,6 @@ static void decoder_free(OtaInflate *z) {
 #ifdef CONFIG_FASTOTA_XZ
     if (z && z->xz)
         xz_dec_end(z->xz);
-    if (z && z->history)
-        esp_partition_munmap(z->mapping);
 #endif
 #ifdef FASTOTA_HOST_TEST
     if (z && z->decoder)

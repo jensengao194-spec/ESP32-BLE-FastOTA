@@ -61,6 +61,9 @@ public final class Engine: NSObject, ObservableObject, CBCentralManagerDelegate,
     private var xzSidecar: Data?
     private var mode = Mode.auto
     private var transfer: Transfer!
+    private let prepareQueue = DispatchQueue(label: "ota.prepare", qos: .userInitiated)
+    private var compression: FullImageCompression!
+    private var precomputeTime = 0.0
     private var flow = Window(fast: false, requested: 64)
     private var requested = 64
     private var autoReboot = false
@@ -75,6 +78,7 @@ public final class Engine: NSObject, ObservableObject, CBCentralManagerDelegate,
     private var blockedTime = 0.0, stalls = 0, polls = 0
     private var mtu = 0
     private var boardState: BoardState?
+    private let dataUUID = uuid("3")
     private var service: CBUUID { uuid("1") }
 
     public func scan() {
@@ -92,6 +96,7 @@ public final class Engine: NSObject, ObservableObject, CBCentralManagerDelegate,
         }
         central?.stopScan()
         image = target; deltaSidecar = delta; xzSidecar = xz
+        compression = FullImageCompression(target)
         self.mode = mode; requested = window; autoReboot = reboot; self.turbo = turbo
         peer = device; device.delegate = self
         connectRequested = now
@@ -289,8 +294,29 @@ public final class Engine: NSObject, ObservableObject, CBCentralManagerDelegate,
         guard let status = initial, status.state == .idle || status.state == .error else {
             throw Failure("Board is busy. Reconnect after reset.", "设备正在工作，请复位后重新连接。")
         }
-        transfer = try Transfer(image, deltaSidecar: deltaSidecar, xzSidecar: xzSidecar,
-                                mode: mode, caps: caps, capacity: status.capacity)
+        let requestedAt = now
+        let target = compression!, patch = deltaSidecar, sidecar = xzSidecar, selected = mode, features = caps
+        prepareQueue.async { [weak self] in
+            let start = now
+            let result = Result {
+                try Transfer(target.image, deltaSidecar: patch, xzSidecar: sidecar, mode: selected,
+                             caps: features, capacity: status.capacity, prepared: target)
+            }
+            let elapsed = now - start
+            DispatchQueue.main.async { [weak self] in
+                guard let self, !self.finished, self.phase == .inspecting, self.peer === p,
+                      self.begin == 0, p.state == .connected else { return }
+                do {
+                    self.transfer = try result.get()
+                    self.report(String(format: "PREPARE total=%.1fms wait=%.1fms",
+                                       1000 * (self.precomputeTime + elapsed), 1000 * (now - requestedAt)))
+                    self.sendHeader(p, status)
+                } catch { self.fail(error.localizedDescription) }
+            }
+        }
+    }
+
+    private func sendHeader(_ p: CBPeripheral, _ status: Status) {
         flow = Window(fast: caps.fast, requested: requested)
         backpressure = BackpressureRecovery()
         mtu = p.maximumWriteValueLength(for: .withoutResponse)
@@ -308,7 +334,7 @@ public final class Engine: NSObject, ObservableObject, CBCentralManagerDelegate,
     }
     public func peripheral(_ p: CBPeripheral, didWriteValueFor c: CBCharacteristic, error: Error?) {
         guard !finished else { return }
-        if c.uuid == uuid("3") {
+        if c.uuid == dataUUID {
             guard backpressure.awaitingResponse else { return }
             backpressure.responseWriteCompleted()
             if phase == .cancelled { return }
@@ -380,7 +406,7 @@ public final class Engine: NSObject, ObservableObject, CBCentralManagerDelegate,
     public func peripheralIsReady(toSendWriteWithoutResponse peripheral: CBPeripheral) { pump() }
     private func pump() {
         guard !finished, phase == .sending, control == nil, let p = peer, p.state == .connected else { return }
-        guard !backpressure.awaitingResponse else { return }
+        guard !backpressure.awaitingResponse, let data = chars[dataUUID] else { return }
         while flow.writable(transfer.wire) {
             if !p.canSendWriteWithoutResponse {
                 if blockedAt == nil { blockedAt = now; stalls += 1 }
@@ -389,7 +415,7 @@ public final class Engine: NSObject, ObservableObject, CBCentralManagerDelegate,
             }
             if let start = blockedAt { blockedTime += now-start; blockedAt = nil }
             backpressure.queueWritable()
-            p.writeValue(flow.next(transfer.wire), for: chars[uuid("3")]!, type: .withoutResponse)
+            p.writeValue(flow.next(transfer.wire), for: data, type: .withoutResponse)
         }
         if flow.ack == transfer.wire.count {
             display(force: true)
@@ -398,8 +424,7 @@ public final class Engine: NSObject, ObservableObject, CBCentralManagerDelegate,
             write(Data([3]))
             return
         }
-        guard backpressure.recoveryDue(at: now),
-              let data = chars[uuid("3")], data.properties.contains(.write) else { return }
+        guard backpressure.recoveryDue(at: now), data.properties.contains(.write) else { return }
         if backpressure.statusConfirmed {
             if backpressure.beginResponseWrite(at: now, allSentDataAcknowledged: flow.ack == flow.sent) {
                 p.writeValue(flow.next(transfer.wire), for: data, type: .withResponse)
@@ -433,6 +458,20 @@ extension Engine: CBPeripheralManagerDelegate {
             throw Failure("RV01 unavailable, board busy or image incompatible.", "设备不支持 RV01、正在工作或镜像不匹配。")
         }
         change(.negotiating, tr("Turbo · Waiting for the selected board to reconnect…", "极速模式 · 等待所选开发板反向连接…"))
+        // Overlap ordinary .bin compression with the RV01 handoff. Re-read
+        // capabilities and validate the selected board on the final link.
+        if (mode == .auto || mode == .full), deltaSidecar == nil {
+            let target = compression!
+            let warmXZ = xzSidecar == nil && chars[uuid("e")]?.properties.contains(.read) == true
+            let warmZlib = chars[uuid("5")]?.properties.contains(.read) == true
+            prepareQueue.async { [weak self] in
+                let start = now
+                if warmXZ { _ = target.xz }
+                if warmZlib { _ = target.zlib }
+                let elapsed = now - start
+                DispatchQueue.main.async { [weak self] in self?.precomputeTime = elapsed }
+            }
+        }
         deadline = now + 15
         rendezvous = CBPeripheralManager(delegate: self, queue: nil)
     }
