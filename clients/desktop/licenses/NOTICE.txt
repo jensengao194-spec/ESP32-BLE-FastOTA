@@ -14,6 +14,6 @@ Additional dependency notices are in the included distribution metadata.
 
 FastOTA Interface is a renamed subset of Noto Sans SC. The Regular and Bold
 files are modified font software under the SIL Open Font License 1.1.
-The project non-commercial restriction does not apply to these font files.
+The FastOTA project license does not apply to these font files.
 See OFL-NotoSansSC.txt for the upstream copyright, reserved name and terms.
 Upstream is google/fonts at a85815a42757630ce188fdad368c2dfc444d4773.

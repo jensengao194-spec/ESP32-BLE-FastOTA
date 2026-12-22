@@ -7,21 +7,28 @@ apply plugin: "com.android.application"
 if (providers.gradleProperty('outputRoot').isPresent()) {
     layout.buildDirectory = file(providers.gradleProperty('outputRoot').get() + '/app')
 }
+def licenseAssets = tasks.register('prepareLicenseAssets', Sync) {
+    from(rootProject.file('../..')) { include 'LICENSE', 'NOTICE.md' }
+    into layout.buildDirectory.dir('generated/fastotaNotices')
+}
 android {
+    sourceSets.main.assets.srcDir(layout.buildDirectory.dir('generated/fastotaNotices'))
     namespace 'org.fastota.client'
     compileSdk 36
     defaultConfig {
         applicationId 'org.fastota.client'
         minSdk 26
         targetSdk 36
-        versionCode 2
-        versionName '1.1.0'
+        versionCode 3
+        versionName '1.1.1'
     }
     compileOptions {
         sourceCompatibility JavaVersion.VERSION_17
         targetCompatibility JavaVersion.VERSION_17
     }
 }
+
+tasks.named('preBuild').configure { dependsOn licenseAssets }
 
 def xzLibrary = 'org.tukaani:xz:1.13'
 configurations { codecChecks }

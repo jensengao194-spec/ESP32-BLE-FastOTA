@@ -4,80 +4,66 @@
 
 [Download](https://github.com/jensengao194-spec/ESP32-BLE-FastOTA/releases/latest) · [Install & enter the FBL](docs/installation.md) · [Benchmarks](docs/benchmarks.md) · [Protocol](docs/protocol.md) · [License](LICENSE)
 
-**FT2 source update.** The embedded receiver requests MTU 498, batches intermediate progress notifications and plans inactive-slot erases with [PE01](docs/protocol.md#pe01-erase-planning). Stock builds require physical approval before erasing. [Build from source](docs/installation.md) to use this revision. Earlier release timings apply to the versions tested.
+Install FastOTA once over USB. After that, a computer or phone can send a complete ESP32-C3 application over Bluetooth LE. Choose one `.bin` file and leave **Auto** on. The sender compresses it when useful, and the board writes and verifies the inactive slot before switching. No Wi-Fi is needed.
 
-Update an ESP32-C3 over Bluetooth LE alone. FastOTA reconstructs a full image or a delta in the inactive A/B slot while data is arriving. It checks the written bytes, validates the complete image and keeps the previous application available for rollback. No Wi-Fi setup or separate download partition is needed.
+**Already installed but the board is missing from the scan?** The demo only advertises in update mode. Let it boot normally, hold **BOOT for 1.2 seconds**, then release it. After the automatic restart, scan for `FastOTA-C3`. Keep BOOT released during reset.
 
-## One application file, automatic compression
+## First time? Download two things
 
-Select the complete ESP-IDF application `.bin` and leave **Auto** selected. The sender prepares a compressed full image locally. It uses XZ01 or ZL01 when supported and smaller, and can use a matching delta if supplied. A prebuilt `.fxz` is optional. The board verifies the original application after writing it.
+Open [Releases → Assets](https://github.com/jensengao194-spec/ESP32-BLE-FastOTA/releases/latest). The demo expects a 4 MiB ESP32-C3, chip revision v0.3 or later, with USB Serial/JTAG and a BOOT button on GPIO9.
 
-We sent the unmodified **372,896 B** embedded release app as **212,448 B** over BLE to a generic C3 receiver. The median was **4.995 s** on a direct Mac connection and **3.121 s** with optional RV01. Each group had three runs over an occupied slot, with no prepared files. [All six runs](bench/results/v1.1-app.csv) reached VALID and matched USB readback. BEGIN to READY excludes discovery, connection and reboot. The isolated receiver approved only listed targets. The shipping example requires a physical press.
+1. **For the board**, get `FastOTA-C3-embedded.zip`. [Back up and install over USB](docs/installation.md#first-installation-on-a-blank-development-board) using its `factory/` folder. This replaces the bootloader and partition table. Review the guide first if you have custom partitions, secure boot, encryption or data you need to keep.
+2. **For your computer or phone**, choose a sender below. Keep USB connected for the first test and open the serial console at 115200 baud to compare the digest and watch the reboot.
 
-In embedded and minimal builds, call [`fastota_enter_fbl()`](firmware/components/fastota/include/fastota.h) from a trusted task. In the demo you can also type `fbl` and press Enter on the local USB console. On the fifth consecutive watchdog reset of a confirmed image, the app invalidates its slot and boots a verified fallback if possible. Without one it stays in recovery. [Integration and limits](docs/installation.md)
-
-## First update
-
-1. Choose the **embedded** [firmware archive](https://github.com/jensengao194-spec/ESP32-BLE-FastOTA/releases/latest) for a compatible blank 4 MiB C3. Read the [installation guide](docs/installation.md) and back up existing contents before the initial wired installation.
-2. Boot normally. Hold **GPIO9 / BOOT** for at least 1.2 s, then release. The board restarts into the firmware loader (FBL) and advertises `FastOTA-C3`. Keep BOOT released through reset.
-3. Scan from the sender. Select the board and the complete target **application** `.bin`. Add an optional `.fxz` compressed image or a matching `.dp2` patch. Choose Auto and start.
-4. Compare all 16 hex digits of the target digest on the board console and the trusted sender. Tap GPIO9 to approve. Hold it to cancel before commit.
-5. Wait for **READY**, then reboot. Confirm **VALID** on the console after first-boot self-test. An unconfirmed trial can roll back.
-
-| Firmware | Single slot | When to choose it |
-|---|---:|---|
-| `embedded` | 1,984 KiB | Full features, software maintenance request or BOOT gesture |
-| `minimal` | 1,984 KiB | Smaller receiver, RAW, ZL01 and both delta formats |
-| `fbl` | 1,792 KiB | Independent 384 KiB TEST partition, no BLE stack in the application. Hold GPIO3 low during reset for 2 s |
-
-The dedicated profile uses a separate bootloader configuration, product ID and partition table. Its confirmation button is still GPIO9. Never transfer the TEST loader or a factory image as an application.
-
-## Fastest settings in our synthetic stress tests
-
-For a **1,894 KiB** bootable target on one 4 MiB C3 and an Apple M4 Mac, the best setting depended on the contents. These are three-run medians from the [release series](docs/benchmarks.md), timed from BEGIN to verified slot selection. The lab used preselected test images. Allow additional time for discovery, manual confirmation, reboot and self-test.
-
-| Workload | Bytes over BLE | Median | Profile |
-|---|---:|---:|---|
-| Small version change, related data already in the other slot | 43,860 | **2.107 s** | DP02 · generic |
-| Full image with highly repetitive tables, blank destination | 296,924 | **4.877 s** | XZ01 · generic |
-| Full code mix, occupied destination | 774,368 | **10.008 s** | XZ01 · XMC-D |
-| High-entropy image sent uncompressed | 1,939,456 | **22.756 s** | RAW · XMC-D |
-
-The code mix reached 9.916 s in the best of those three trials. The five-second result requires highly compressible data and suitable destination contents. It is not a general full-image guarantee. [Raw measurements](bench/results) include full 1,984 KiB slot tests, a 16-update alternating chain, and RAM-only radio sweeps. Hardware and test boundaries differ across projects.
-
-## Senders
-
-| System | Client | How to start |
-|---|---|---|
-| Windows and Linux | [Python, Bleak and Qt](clients/desktop/README.md) | Run the unpacked GUI or `fastota-cli` |
-| macOS | [SwiftUI and CoreBluetooth](clients/apple/README.md) | Open `FastOTA.app` or run `fastota` |
-| Android 8+ | [Native Java](clients/android/README.md) | Install the test APK or build with Gradle |
-| iOS 16+ | [SwiftUI and CoreBluetooth](clients/apple/README.md) | Select a signing team in Xcode and build for your device |
+| Platform | What to open |
+|---|---|
+| [Windows or Linux](clients/desktop/README.md) | Extract the entire x64 archive. Launch the GUI or run `fastota-cli` |
+| [macOS](clients/apple/README.md) | On Apple silicon, open `FastOTA.app` or run `fastota`. The arm64 build is ad hoc signed and unnotarized |
+| [Android 8+](clients/android/README.md) | Install the debug APK and allow Bluetooth scanning and connection |
+| [iPhone or iPad](clients/apple/README.md) | Open the source project in Xcode and select your signing team. A physical device requires signing. The simulator archive runs only in Simulator |
 
 <p>
-  <img src="docs/images/macos.png" width="39%" alt="macOS native sender">
-  <img src="docs/images/desktop-simulation.png" width="41%" alt="Desktop sender running its offline confirmation simulation">
-  <img src="docs/images/android-zh.png" width="17%" alt="Android sender in the emulator">
+  <img src="docs/images/macos.png" width="39%" alt="Native Mac sender">
+  <img src="docs/images/desktop-simulation.png" width="41%" alt="Desktop sender showing a simulated confirmation">
+  <img src="docs/images/android-zh.png" width="17%" alt="Android sender">
 </p>
 
-The Apple client supports optional RV01 reverse connections. Try it for large payloads. For short deltas a normal connection often finishes sooner. All clients negotiate formats and apply cumulative flow control. No sender can bypass the release firmware's local approval.
+## Your next update
+
+1. **Enter update mode.** After a normal boot, hold and release BOOT as above, or type `fbl` and press Enter on the USB console. This starts the firmware loader (FBL).
+2. **Choose the device and file.** Check the device ID. For the embedded demo, select **`ota/fastota_demo.bin`** from the target archive, leave Auto on and start. You can rehearse with the same version. Never send a bootloader, partition table or flash backup as an application.
+3. **Approve on the board.** When the console prints `FastOTA CONFIRM`, compare all 16 hex digits with the trusted sender. Only if they match, briefly press and release BOOT. Holding it down from the previous step will not approve the update.
+4. **Wait for the new app to boot.** `READY` means the board verified and selected the new slot. Reboot now or wait about eight seconds. Look for **`FastOTA VALID`** on the console after the first self-test.
+
+**Lost the connection?** If data was still transferring, enter update mode and start again. If the link dropped during commit, check the booted version and slot first. A reset before the trial image is confirmed can trigger rollback.
+
+## Which firmware fits?
+
+| Profile | Per app slot | Choose it when… |
+|---|---:|---|
+| `embedded` | 1,984 KiB | You want the full receiver built into the application. Start here |
+| `minimal` | 1,984 KiB | You want a smaller receiver with raw, zlib and delta support. It omits XZ and reverse connections |
+| `fbl` | 1,792 KiB | You want to keep BLE out of the application. The separate loader takes 384 KiB. Send `ota/fastota_app.bin` |
+
+The standalone loader uses a different partition table. Hold GPIO3 low before reset and for at least two seconds after releasing RESET. GPIO9 still approves the update. Changing layouts requires a wired installation. Never send `fastota_fbl.bin` as an application.
+
+## How long does an update take?
+
+In [six v1.1.0 tests](bench/results/v1.1-app.csv), a 372,896-byte application compressed to 212,448 bytes. Median time from BEGIN to READY was **4.995 s direct** and **3.121 s with Turbo** on a Mac, three trials each. The bench approved predefined images automatically. Scanning, connection, manual approval and reboot were excluded. Already compressed assets generally take longer. See [large images, deltas and test conditions](docs/benchmarks.md).
+
+FT2 batches progress notifications and prepares the inactive flash as data arrives. On a compatible board, try `--turbo` with the Mac CLI. Replace UUID with the scan result.
 
 ```sh
-./fastota --check --bin new.bin
 ./fastota --scan --timeout 15
-./fastota --device UUID --bin new.bin --reboot
+./fastota --device UUID --bin ota/fastota_demo.bin --reboot
 ```
 
-For a board advertising RV01, add `--turbo` to the last command. Optional distribution files can be built with `python3 tools/compress.py --best new.bin` and `python3 tools/pack.py old.bin new.bin --format both`.
+## Integrate FastOTA
 
-## How it works
+Start with the [demo](firmware/main/main.c). Call [`fastota_enter_fbl()`](firmware/components/fastota/include/fastota.h) from a trusted task and keep this entry point in every embedded update. After five consecutive watchdog resets, the demo tries a verified fallback or stays in recovery. Include your own hardware self-test and publisher authentication. A matching digest alone cannot identify the publisher.
 
-- **FT01** uses one sequence byte per packet, GATT writes without response, bounded in-flight credits and cumulative status notifications. Backpressure and missing notifications are handled without replaying an uncertain write.
-- **XZ01** uses LZMA2 with a small RAM window and already verified flash as longer history. **ZL01** uses the C3 ROM inflater. **DP02** copies unchanged regions from the exact running image and applies compressed differences. **DP01** remains available.
-- The receiver verifies each write, re-reads the complete output, checks SHA-256 and the ESP image and selects the slot only at the end. Applications must implement their own health check before confirming a trial.
-
-See [building and integration](docs/installation.md#building-and-integrating), [wire format](docs/protocol.md) and [reproduction instructions](docs/benchmarks.md#reproduce). The example is for trusted local updates. A matching digest on its own cannot authenticate a publisher. Review the [trust boundary](docs/installation.md#trust-boundary) before deployment.
+[Integration guide](docs/installation.md#building-and-integrating) · [Protocol](docs/protocol.md) · [Build a delta](tools/pack.py) · [Trust boundary](docs/installation.md#trust-boundary)
 
 ## License
 
-[Custom MIT-NC](LICENSE) for original FastOTA work. Source is public for non-commercial use. Commercial use requires separate permission. The non-commercial condition differs from standard MIT and falls outside the [Open Source Definition](https://opensource.org/osd). Third-party components keep their original licenses. See [notices](NOTICE.md).
+Original work uses [MIT + NO CLAUDE (MITNC-1.0)](LICENSE). Independent users may use it commercially under its terms. Section 2 lists excluded parties, including Anthropic, and redistribution conditions. [Third-party components](NOTICE.md) keep their own licenses.
