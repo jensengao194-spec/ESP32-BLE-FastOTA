@@ -27,6 +27,8 @@ def example(version="1.1"):
 
 class Board:
     maximum = 244
+    preerase = True
+    preview = None
     connected = True
     window = 64
     capacity = 0x1F0000
@@ -69,6 +71,7 @@ class Board:
             10: b"DP02",
             11: b"fastota_demo",
             14: b"XZ01" if self.xz else b"",
+            15: b"PE01" if self.preerase else b"",
         }[n]
 
     async def control(self, data):
@@ -86,6 +89,9 @@ class Board:
             self.sha = data[5:]
             self.state = 1
         elif self.state == 1:
+            if len(data) == 134 and self.preerase and self.code in (6, 10):
+                self.preview = data[18:]
+                data = data[:18]
             require(len(data) == 18 and data[0] == 2, "Bad hash command")
             self.sha += data[1:]
             self.state = 2
@@ -99,6 +105,8 @@ class Board:
             self.state = 5
             self.notify(self.status())
             image = self.decode()
+            if self.preview is not None:
+                require(self.preview == struct.pack("<I", len(image)) + image[:112], "Bad PE01")
             require(
                 Image.parse(image).sha == self.sha and len(image) <= self.capacity,
                 "Simulated readback failed",

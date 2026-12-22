@@ -20,15 +20,18 @@ public final class ProtocolTest {
     }
     static void copy(byte[] to,int at,byte[] src) { System.arraycopy(src,0,to,at,src.length); }
     static byte[] makeImage(boolean random) {
-        byte[] b=new byte[32+16384+16+32];
+        return makeImage(random,16384);
+    }
+    static byte[] makeImage(boolean random,int size) {
+        byte[] b=new byte[32+size+16+32];
         if (random) new Random(42).nextBytes(b);
         Arrays.fill(b,0,112,(byte)0);
         b[0]=(byte)0xe9; b[1]=1; b[12]=5; b[23]=1;
-        put(b,28,16384); put(b,32,0xabcd5432);
+        put(b,28,size); put(b,32,0xabcd5432);
         b[48]='1';
         copy(b,80,"fastota_demo".getBytes(StandardCharsets.US_ASCII));
         int x=0xef;
-        for (int i=32;i<32+16384;i++) x^=b[i];
+        for (int i=32;i<32+size;i++) x^=b[i];
         b[b.length-33]=(byte)x;
         copy(b,b.length-32,sha(b,b.length-32));
         return b;
@@ -109,6 +112,14 @@ public final class ProtocolTest {
         check(w.ack==length && w.ends.isEmpty());
     }
     public static void main(String[] args) throws Exception {
+        Image big=new Image(makeImage(false,65536));
+        byte[] preview=finishHeader(big,10,true,137);
+        check(preview.length==134 && u32(preview,18)==big.raw.length);
+        check(Arrays.equals(Arrays.copyOfRange(preview,22,134),Arrays.copyOf(big.raw,112)));
+        check(finishHeader(big,6,true,137).length==134);
+        check(finishHeader(big,10,true,136).length==18);
+        check(finishHeader(big,8,true,247).length==18);
+        check(finishHeader(big,10,false,247).length==18);
         Image img=new Image(makeImage(false));
         check(img.product.equals("fastota_demo") && img.version.equals("1"));
         for (int i:new int[]{0,1,12,23,28,32,48,80,115,img.raw.length-1}) {

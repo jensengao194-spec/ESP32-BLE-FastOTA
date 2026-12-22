@@ -52,6 +52,11 @@ def build(profile, root, xmc_d=False):
         required |= {"CONFIG_BOOTLOADER_APP_TEST=y", "CONFIG_BOOTLOADER_NUM_PIN_APP_TEST=3"}
     if profile in ("fbl", "embedded"):
         required |= {"CONFIG_FASTOTA_REVERSE=y", "CONFIG_FASTOTA_XZ=y", "CONFIG_BT_CTRL_CE_LENGTH_TYPE_CE=y"}
+        required.add("CONFIG_FASTOTA_BATCH_ACK=y")
+    if profile == "embedded":
+        required.add("CONFIG_BT_NIMBLE_ATT_PREFERRED_MTU=498")
+    if "CONFIG_FASTOTA_PREERASE_ON_HANDSHAKE=y" in options:
+        raise RuntimeError("Stock builds require physical approval before erasing")
     if profile == "fbl":
         required |= {"CONFIG_FASTOTA_DEDICATED=y", 'CONFIG_FASTOTA_TARGET_PROJECT="fastota_app"'}
     if xmc_d:

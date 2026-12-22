@@ -258,6 +258,14 @@ class Transfers(unittest.IsolatedAsyncioTestCase):
                 self.events["ready"]["begin_ready_s"], self.events["ready"]["receive_ready_s"]
             )
 
+    async def test_prepare_erase_negotiation(self):
+        for supported, limit, size in [(True, 244, 134), (True, 133, 18), (False, 244, 18)]:
+            board = Board(zlib=False)
+            board.preerase, board.maximum = supported, limit
+            await self.session(board).run(TARGET, "full")
+            self.assertEqual(len(board.commands[1]), size)
+            self.assertEqual(board.selected, TARGET.data)
+
     async def test_simulated_xz01(self):
         board = Board(zlib=False)
         await self.session(board).run(TARGET, "full")

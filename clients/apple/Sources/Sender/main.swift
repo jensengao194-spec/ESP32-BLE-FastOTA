@@ -62,7 +62,8 @@ if scan {
         guard readLine() == "YES" else { exit(130) }
     }
 }
-let engine = Engine()
+let bleQueue = DispatchQueue(label: "fastota.bluetooth", qos: .userInteractive)
+let engine = Engine(cliQueue: bleQueue)
 engine.exitAtReady = true
 engine.report = log
 engine.discovered = { device in
@@ -76,7 +77,7 @@ engine.completed = { ok in exit(ok ? 0 : (engine.phase == .cancelled ? 130 : 1))
 signal(SIGINT, SIG_IGN)
 signal(SIGTERM, SIG_IGN)
 let signals = [SIGINT,SIGTERM].map { number -> DispatchSourceSignal in
-    let source = DispatchSource.makeSignalSource(signal: number, queue: .main)
+    let source = DispatchSource.makeSignalSource(signal: number, queue: bleQueue)
     source.setEventHandler {
         if engine.canCancel { engine.cancel() }
         else { log("Commit already sent. Waiting for the result.") }
@@ -84,11 +85,11 @@ let signals = [SIGINT,SIGTERM].map { number -> DispatchSourceSignal in
     source.resume()
     return source
 }
-DispatchQueue.main.asyncAfter(deadline: .now() + .seconds(timeout)) {
+bleQueue.asyncAfter(deadline: .now() + .seconds(timeout)) {
     if engine.phase == .scanning {
         if scan { exit(0) }
         log("Selected UUID not discovered"); exit(1)
     }
 }
-engine.scan()
+bleQueue.async { engine.scan() }
 RunLoop.main.run()

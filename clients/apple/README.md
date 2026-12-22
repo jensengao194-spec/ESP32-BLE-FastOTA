@@ -163,3 +163,17 @@ project and your own signing team. Keep the app in the foreground for the
 entire update. Simulator launch does not exercise the iPhone radio.
 
 <img src="../../docs/images/ios-zh.png" width="300" alt="FastOTA running on an iOS simulator in Simplified Chinese">
+
+
+### Handoff and capability reads
+
+After a successful command 09 response, the Apple sender releases its initial connection. The board still has its own disconnect timer. Both the disconnect and the subscription from the selected identifier are required before reconnecting. Full transfers without a patch skip the base digest and DP02 reads. The final connection still verifies product, slot capacity and transfer capabilities.
+
+### PE01
+
+Compressed full updates automatically negotiate [PE01](../../docs/protocol.md#pe01-erase-planning) for applications of at least 64 KiB when the device supports it and the link allows a 134-byte control write. Approval starts preparation of the inactive slot. Keep the board powered until READY and verify the trial boot. Older boards and patch updates use the original header.
+
+The macOS CLI uses a dedicated high-priority serial CoreBluetooth queue.
+A writable callback resumes the current peripheral directly and still checks
+system backpressure. Compression runs separately. SwiftUI sessions keep their
+observable state and Bluetooth callbacks on the main queue.

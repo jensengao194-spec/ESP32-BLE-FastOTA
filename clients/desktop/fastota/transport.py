@@ -67,7 +67,7 @@ class Native:
 
     async def read(self, n):
         char = self.service.get_characteristic(uuid(n))
-        if not char and n in (5, 6, 9, 10, 14):
+        if not char and n in (5, 6, 9, 10, 14, 15):
             return b""
         require(char, f"Missing characteristic {n}")
         async with asyncio.timeout(5):

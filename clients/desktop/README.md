@@ -93,3 +93,7 @@ python tools/subset_desktop_font.py '/path/to/NotoSansSC[wght].ttf'
 For a local packaging check run the GUI with `--smoke-test --fallback-font --zh`.
 The test checks actual laid-out glyphs and runs an offline update. To save the
 initial view, add `--snapshot /path/to/new.png` using an unused file name.
+
+### PE01
+
+Compressed full updates automatically negotiate [PE01](../../docs/protocol.md#pe01-erase-planning) for applications of at least 64 KiB when the device supports it and the link allows a 134-byte control write. Approval starts preparation of the inactive slot. Keep the board powered until READY and verify the trial boot. Older boards and patch updates use the original header.

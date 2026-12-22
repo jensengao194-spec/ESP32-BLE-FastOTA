@@ -15,14 +15,15 @@ All integers are unsigned little-endian. All UUIDs have the form `fbb1000N-29dc-
 | c | Optional reverse connection | Read ASCII RV01 |
 | d | Rendezvous notification | Only on the temporary host service |
 | e | Optional XZ | Read ASCII XZ01 |
+| f | Optional erase planning | Read ASCII PE01 |
 | b | Product | Read exact ASCII ESP app project name, no NUL. Required. Embedded profiles use fastota_demo. Dedicated loader expects fastota_app |
 
 Subscribe to Status and await subscription, then read Status and capabilities before starting. Status is 20 bytes. Bytes 0–3 are protocol version (1), state, error, window in packets. Bytes 4–7 are cumulative acknowledged wire bytes, 8–11 total wire length, 12–15 capacity of a single application slot (default 0x1f0000), 16–17 maximum data payload excluding its prefix. Byte 18 is the running slot 0 or 1. Byte 19 is 0xc3. Validate product, capacity, chip and digest. Never assume a fixed capacity. States are IDLE 0, HEADER 1, CONFIRM 2, PREPARE 3, RECEIVE 4, VERIFY 5, READY 6 and ERROR 7. Errors 1 through 8 indicate protocol, length, cancelled/disconnected, flash, SHA-256, invalid image, resources and boot selection.
 
 Use a complete ESP-IDF C3 application .bin only. Validate the ESP image magic e9, u16 chip ID 5 at offset 12, 1..16 segments at byte 1, the first segment descriptor magic 0xabcd5432 at byte offset 32, NUL-terminated version at 48 and project at 80 (32-byte fields). Verify segment lengths, XOR checksum and embedded hash. The example uses 4 MiB flash. A signed or encrypted file requires a product-specific integration.
 
-1. Send exactly 20 bytes `mode:u8, wire_length:u32, sha256(target)[0:15]`, then 18 bytes `02, sha256(target)[15:32]`. The digest covers the entire original .bin including its appended hash. Modes 1, 6, 7 and 8 select raw, ZL01, DP01, DP02. Set bit 7 of the first command only when FT01 was read successfully. Show the first 16 uppercase hex characters of the target digest to the operator. A fresh physical button press on the board authorizes the update. Wait up to 150 s for RECEIVE. Never transmit data before RECEIVE.
-2. In RECEIVE, send packets in order. FT01 prefix is a one-byte sequence beginning at zero, wrapping modulo 256. Legacy prefix is a four-byte absolute wire offset. Limit payload to the smaller of Status payload and the negotiated ATT write maximum minus prefix length. Default MTU 247 yields 243 FT01 payload bytes. Hold at most min(Status window, 64 FT01 or 32 legacy) packets whose end is above the cumulative ACK. Obey OS backpressure. Delayed cumulative notifications cannot retract credits or acknowledge unsent data. Poll Status when notifications stall. A missing, duplicate or reordered packet fails the session. Restart after error or disconnect. Never resend an uncertain write.
+1. Send exactly 20 bytes `mode:u8, wire_length:u32, sha256(target)[0:15]`, then 18 bytes `02, sha256(target)[15:32]` or the negotiated PE01 extension below. The digest covers the entire original .bin including its appended hash. Modes 1, 6, 7 and 8 select raw, ZL01, DP01, DP02. Set bit 7 of the first command only when FT01 was read successfully. Show the first 16 uppercase hex characters of the target digest to the operator. A fresh physical button press on the board authorizes the update. Wait up to 150 s for RECEIVE. Never transmit data before RECEIVE.
+2. In RECEIVE, send packets in order. FT01 prefix is a one-byte sequence beginning at zero, wrapping modulo 256. Legacy prefix is a four-byte absolute wire offset. Limit payload to the smaller of Status payload and the negotiated ATT write maximum minus prefix length. The embedded FT2 profile requests MTU 498 for up to 494 FT01 payload bytes. MTU 247 yields 243 payload bytes. Hold at most min(Status window, 64 FT01 or 32 legacy) packets whose end is above the cumulative ACK. Obey OS backpressure. Delayed cumulative notifications cannot retract credits or acknowledge unsent data. Poll Status when notifications stall. A missing, duplicate or reordered packet fails the session. Restart after error or disconnect. Never resend an uncertain write.
 3. After cumulative ACK equals wire length send single byte 03 once. Wait up to 30 s for READY after VERIFY. READY means written, verified and selected. First-boot self-test and rollback are separate. Optional single byte 05 requests immediate reboot after READY, otherwise reboot in 8 s. Single byte 04 cancels before commit. Never report a disconnected device as a successful update.
 4. Raw wire equals the target. ZL01 is `target_size:u32, zlib(target)` (RFC 1950, single stream). DP01 and DP02 are `target_size:u32, base_hash[32], zlib(records)`. A release sidecar is `DP01 or DP02 (ASCII), sha256(target)[32], sha256(wire)[32], wire`, conventionally named `app.<first16hex-of-base>.dp` or `.dp2`. Select only a matching full base identity, target size and both digests. Prefer a matched small sidecar, otherwise choose the shortest supported full encoding, with raw fallback. Never send the 68-byte sidecar header.
 5. Each record contains `source:u32, count:u16`, then count bytes. Source 0xffffffff is literal. Other sources are offsets into the active base image, where the supplied byte differences are added modulo 256. DP02 additionally allows an exact COPY record with bit 31 set (other than 0xffffffff), source in the low 31 bits, and **no bytes** after the count. Count is 1..65535. Maximum 8192 records. Check every source and destination bound. Never write the running slot. Complete, exact output and final readback are mandatory.
@@ -37,6 +38,17 @@ last byte until reconstruction, writing and immediate readback have all
 completed. Only READY indicates final readback, image validation and slot
 selection. After an interrupted session always restart from byte zero.
 The device compares already matching sectors again before skipping them.
+
+For compressed streams with extra FIFO space, the host task also grants
+credits when at least 32 packets and 4096 bytes await acknowledgement.
+Only accepted bytes are credited, and a full window stays reserved. The
+last-byte rule above applies even during a long erase.
+
+For a partial final 64 KiB XZ group with more than 32 KiB remaining,
+the receiver may use one block erase if at least eight sectors are dirty,
+a changed sector needs erasing, the group fits in the inactive slot, and
+all whole sectors beyond the declared image are blank. Otherwise it uses
+sector erases. The first sequential write and all independent checks remain.
 
 As of v1.1, the normal data callback reads the prefix from the NimBLE
 mbuf and copies each payload byte once into the flash writer or decoder
@@ -56,6 +68,33 @@ to the wire format is required.
 ## Default selection
 
 The user selects the original application `.bin`. Senders negotiate capabilities before BEGIN. Auto mode can reuse a validated `.fxz` or prepare a compatible XZ01 or ZL01 stream from the application in memory. The original size and digest are always those of the uncompressed image. Prefer a matching small delta when provided. Use RAW on a legacy receiver or if no full codec saves bytes. Explicit delta-only mode must fail before BEGIN if there is no usable patch. Never infer support from a version number, an advertisement or a matching filename.
+
+## FT2 cumulative progress
+
+FT2 is a build revision. The DATA format and sequence numbers still use FT01.
+With `CONFIG_FASTOTA_BATCH_ACK`, FT01 compressed full transfers of at least
+64 KiB on the wire at MTU 487 or above report progress after 12 KiB, 155 ms
+or 24 ms without a packet, whichever comes first. Other FT01 transfers use
+4 KiB, 40 ms or 12 ms idle. The host task evaluates these thresholds on its
+next poll. Explicit status reads, retries, state changes and the final credit
+remain available without waiting for a batch. Minimal builds keep the old
+notification schedule. The complete flash reread and both IDF checks remain
+at the end of the transfer.
+
+## PE01 erase planning
+
+Read characteristic `fbb1000f-29dc-4d46-b1f4-6c527632b45d` on the connection used for BEGIN.
+Only if its value is exactly `PE01`, the target is at least 65536 bytes, the encoding is ZL01 or XZ01, and one acknowledged write can carry 134 bytes, the sender may append `target_size:u32, target[0:112]` to the second control command. The size excludes compression framing. This extension does not change the wire length, SHA-256, DATA or ACK offsets. Otherwise keep the original 18 bytes. Older clients continue to work. PE01 requires a receiver built with the XZ feature.
+
+The receiver checks the preview and slot capacity before asking for physical confirmation. By default, after approval, PREPARE checks the first 64 KiB of the inactive application slot and erases it if dirty. During reception the poll task prepares the next block when at most 32 KiB of prepared space remains. With FT2 and qualified flash auto-suspend, XZ01 can instead prepare a block at up to 160 KiB remaining after the first 64 KiB has been written, if the decoder has no pending output and at most 2 KiB of input is queued. Each decoder slice is bounded to 32 KiB. An all-FF range needs no further erase. The last range rounds up to a sector. XZ may group a dense tail into one 64 KiB operation if every extra sector is blank and within the slot. Flash operations serialize, and BLE buffering depends on controller capacity and flash suspend support. The write path refuses to pass the prepared boundary. The actual decoded size and header must match the preview before the first program operation. Final image validation and selection are unchanged.
+
+Encrypted or unmapped targets cannot use the blank check. Standard write rules apply where the codec supports fallback. PE01 can destroy the previous contents of the inactive slot after approval even if a transfer is later cancelled. Keep the current application valid. Do not erase the fallback slot at idle. Use `CONFIG_FASTOTA_PREERASE_ALL=y` only to evaluate completing all erases before RECEIVE. Use `TEST_PREERASE_ALL=1 sh tests/receiver/run.sh` for that host test.
+
+### Optional local authorization during CONFIRM
+
+A trusted maintenance task can call `fastota_preerase(shown_digest)` after taking a CONFIRM snapshot. It must explicitly accept losing the inactive image. This local API checks that the active slot is selected and VALID, that its base identity was obtained and that the digest matches the pending PE01 session. A connection, subscription, RV01 switch, incomplete header or legacy command alone cannot start this operation. A successful call authorizes erase only. Polling prepares a block at a time while CONFIRM remains visible. Once the operator approves, RECEIVE uses the same handle and only the unfinished ranges are prepared ahead. Cancellation, timeout and disconnect retire the handle without selecting the target. No progress survives reset.
+
+The embedded demo can call this API automatically with `CONFIG_FASTOTA_PREERASE_ON_HANDSHAKE=y` in a controlled maintenance environment. This setting defaults off. It deliberately permits a nearby sender with a plausible header to invalidate the backup before physical approval. The preview and SHA-256 are not sender authentication. Keep it disabled on unattended or untrusted sites. The demo does not grant this authorization in watchdog recovery or the dedicated loader. The physical button still approves the complete digest before data reception and boot selection.
 
 ## XZ01 compressed full image
 

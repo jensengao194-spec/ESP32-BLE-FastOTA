@@ -27,7 +27,7 @@ final class BleSession extends BluetoothGattCallback {
         return UUID.fromString("fbb1000"+Integer.toHexString(n)+"-29dc-4d46-b1f4-6c527632b45d");
     }
     private static final UUID CCC=UUID.fromString("00002902-0000-1000-8000-00805f9b34fb");
-    private static final int[] READS={4,11,5,6,9,10,14};
+    private static final int[] READS={4,11,5,6,9,10,14,15};
     private final Listener listener;
     private final Handler handler=new Handler(Looper.getMainLooper());
     private BluetoothGatt gatt;
@@ -41,7 +41,7 @@ final class BleSession extends BluetoothGattCallback {
     private byte[] tail;
     Phase phase=Phase.CONNECTING;
     String product;
-    boolean fast,zlib,compact,xz;
+    boolean fast,zlib,compact,xz,preErase;
     int mtu=23,txPhy,rxPhy,interval,dle;
     long capacity,started,ended;
     int slot;
@@ -198,6 +198,7 @@ final class BleSession extends BluetoothGattCallback {
                             }
                         }
                         case 10 -> compact=ascii(value,0,value.length).equals("DP02");
+                        case 15 -> preErase=ascii(value,0,value.length).equals("PE01");
                         case 14 -> xz=ascii(value,0,value.length).equals("XZ01");
                     }
                 } else check(index>=2);
@@ -213,11 +214,12 @@ final class BleSession extends BluetoothGattCallback {
     @Override public void onCharacteristicChanged(BluetoothGatt g,BluetoothGattCharacteristic c) {
         onCharacteristicChanged(g,c,c.getValue());
     }
-    void start(Plan plan,byte[] hash) {
+    void start(Plan plan,Image image) {
+        byte[] hash=image.hash;
         if (phase!=Phase.AVAILABLE) return;
         safely(()->{
             flow=new Window(plan.wire,fast);
-            tail=finishHeader(hash);
+            tail=finishHeader(image,plan.mode,preErase,mtu);
             phase=Phase.SUBMITTING;
             deadline=now()+150000;
             lastPoll=now();

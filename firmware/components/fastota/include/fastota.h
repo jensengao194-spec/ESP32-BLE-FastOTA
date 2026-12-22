@@ -26,6 +26,9 @@ void fastota_poll(void);
 /* Pass the exact 32 bytes from the displayed CONFIRM snapshot to approve.
  * Take a fresh snapshot for each display update. */
 void fastota_snapshot(uint8_t status[20], uint8_t digest[32]);
+/* Local erase authorization only. Use the displayed digest from snapshot.
+ * A valid active slot is mandatory. Approval is still required for DATA. */
+bool fastota_preerase(const uint8_t digest[32]);
 bool fastota_approve(const uint8_t digest[32]);
 void fastota_cancel(void);
 

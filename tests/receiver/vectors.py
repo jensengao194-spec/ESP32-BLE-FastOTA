@@ -45,11 +45,27 @@ if len(sys.argv) > 3 and sys.argv[3]:
     run("real application XZ01", real, xz(real))
     print("PASS real XZ01 digest", hashlib.sha256(real).hexdigest())
 
+# Group dense tails only if no live suffix data would be erased.
+edge = header() + bytes(110123)
+for label in ("XZ blank suffix", "XZ preserve suffix", "XZ sparse edge"):
+    run(label, edge, xz(edge))
+
 # Far matches must read the programmed output. Include raw LZMA2 chunks,
 # repeated matches, wrap boundaries and a short, unaligned tail.
 tile = rng.randbytes(79781)
 raw = header() + tile * 6 + rng.randbytes(8191) + tile + b"tail"
 wire = xz(raw)
+run("PE01 XZ", raw, wire)
+run("PE01 blank", raw, wire)
+run("PE01 handshake", raw, wire)
+run("PE01 partial", raw, wire)
+run("PE01 cancel", raw, wire)
+run("PE01 ZL", raw, word(len(raw)) + zlib.compress(raw), mode=6)
+run("PE01 oversize", raw, wire)
+run("PE01 mismatch", raw, wire, expected=-1)
+run("PE01 erase error", raw, wire, expected=4, fault=4)
+run("PE01 disconnect", raw, wire, expected=3, fault=5)
+run("XZ host credits", raw, wire)
 for size in [1, 16, 127, 229]:
     run("XZ01 fragmented", raw, wire, mtu=size)
 run("XZ01 over FT01", raw, wire, mode=0x8A)

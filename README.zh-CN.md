@@ -4,6 +4,8 @@
 
 [下载固件和上位机](https://github.com/jensengao194-spec/ESP32-BLE-FastOTA/releases/latest) · [安装和切换到 FBL](docs/installation.zh-CN.md) · [实测数据](bench/results) · [协议](docs/protocol.md) · [授权](LICENSE)
 
+**FT2 源码更新。** 内嵌接收端首选 MTU 498，合并中间进度通知，并通过 [PE01](docs/protocol.md#pe01-erase-planning) 提前安排备用槽擦除。默认仍需实体确认后才擦除。请按[安装手册](docs/installation.zh-CN.md)从源码构建本版。历史实测耗时仅对应当时的测试版本。
+
 只用 BLE 就能更新 ESP32-C3。接收端边收、边解压或重建、边擦写、边回读校验。新镜像写入 A/B 中的非运行槽，校验通过才切换，下次启动自检失败可回滚。设备无需接入 Wi-Fi，也不用给压缩包留暂存分区。
 
 ## 选一个应用文件，默认压缩刷写

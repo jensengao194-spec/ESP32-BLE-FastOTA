@@ -30,7 +30,8 @@ public struct Metrics {
 private func uuid(_ n: String) -> CBUUID { CBUUID(string: "fbb1000\(n)-29dc-4d46-b1f4-6c527632b45d") }
 private var now: Double { ProcessInfo.processInfo.systemUptime }
 
-/// Create and use on the main thread. Each instance owns a single scan/session.
+/// UI sessions stay on the main queue. The CLI creates an unobserved session
+/// on its own serial queue and dispatches all session operations there.
 public final class Engine: NSObject, ObservableObject, CBCentralManagerDelegate, CBPeripheralDelegate {
     @Published public private(set) var devices: [Device] = []
     @Published public private(set) var phase: Phase = .idle
@@ -56,6 +57,7 @@ public final class Engine: NSObject, ObservableObject, CBCentralManagerDelegate,
     private var reconnectPending = false
     private var initial: Status?
     private var caps = Capabilities()
+    private var preErase = false
     private var image: Firmware!
     private var deltaSidecar: Data?
     private var xzSidecar: Data?
@@ -70,7 +72,16 @@ public final class Engine: NSObject, ObservableObject, CBCentralManagerDelegate,
     private var control: UInt8?
     private var backpressure = BackpressureRecovery()
     private var secondHeaderSent = false, received = false, finished = false
-    private var timer: Timer?
+    private let sessionQueue: DispatchQueue
+    private var timer: DispatchSourceTimer?
+    public override init() {
+        sessionQueue = .main
+        super.init()
+    }
+    public init(cliQueue: DispatchQueue) {
+        sessionQueue = cliQueue
+        super.init()
+    }
     private var deadline = 0.0, begin = 0.0, receive = 0.0, lastProgress = 0.0
     private var connectRequested = 0.0, finishRequested = 0.0
     private var lastPoll = 0.0, lastDisplay = 0.0, lastReport = 0.0
@@ -84,9 +95,12 @@ public final class Engine: NSObject, ObservableObject, CBCentralManagerDelegate,
     public func scan() {
         guard phase == .idle else { return }
         change(.scanning, tr("Scanning for nearby boards…", "正在搜索附近的开发板…"))
-        central = CBCentralManager(delegate: self, queue: nil)
-        timer = Timer(timeInterval: 0.1, repeats: true) { [weak self] _ in self?.tick() }
-        RunLoop.main.add(timer!, forMode: .common)
+        central = CBCentralManager(delegate: self, queue: sessionQueue)
+        let source = DispatchSource.makeTimerSource(queue: sessionQueue)
+        source.schedule(deadline: .now() + .milliseconds(100), repeating: .milliseconds(100))
+        source.setEventHandler { [weak self] in self?.tick() }
+        timer = source
+        source.resume()
     }
 
     public func start(id: UUID, target: Firmware, delta: Data?, xz: Data? = nil,
@@ -137,7 +151,7 @@ public final class Engine: NSObject, ObservableObject, CBCentralManagerDelegate,
     }
     private func finish(_ success: Bool) {
         guard !finished else { return }
-        finished = true; timer?.invalidate()
+        finished = true; timer?.cancel()
         if let manager = rendezvous, manager.state == .poweredOn {
             manager.stopAdvertising()
             manager.removeAllServices()
@@ -199,7 +213,7 @@ public final class Engine: NSObject, ObservableObject, CBCentralManagerDelegate,
         rvSupported = false; control = nil; reconnectPending = true
         change(.connecting, tr("Reconnecting to the same board before BEGIN…",
                                "正在重新连接原开发板，尚未发送 BEGIN…"))
-        DispatchQueue.main.asyncAfter(deadline: .now() + wait) { [weak self] in
+        sessionQueue.asyncAfter(deadline: .now() + wait) { [weak self] in
             guard let self, !self.finished, self.phase == .connecting, self.reconnectPending,
                   self.peer === peer, self.begin == 0, now < self.deadline else { return }
             self.reconnectPending = false
@@ -238,7 +252,7 @@ public final class Engine: NSObject, ObservableObject, CBCentralManagerDelegate,
         guard error == nil, let s = p.services?.first(where: { $0.uuid == service }) else {
             fail(error?.localizedDescription ?? tr("Missing FastOTA service", "缺少 FastOTA 服务")); return
         }
-        p.discoverCharacteristics(["2","3","4","5","6","9","a","b","c","e"].map(uuid), for: s)
+        p.discoverCharacteristics(["2","3","4","5","6","9","a","b","c","e","f"].map(uuid), for: s)
     }
     public func peripheral(_ p: CBPeripheral, didDiscoverCharacteristicsFor s: CBService, error: Error?) {
         guard !finished, phase == .inspecting else { return }
@@ -254,7 +268,14 @@ public final class Engine: NSObject, ObservableObject, CBCentralManagerDelegate,
     public func peripheral(_ p: CBPeripheral, didUpdateNotificationStateFor c: CBCharacteristic, error: Error?) {
         guard !finished, phase == .inspecting else { return }
         guard error == nil, c.isNotifying else { fail(tr("Status subscription failed", "状态订阅失败")); return }
-        reads = (turbo && !reversed ? ["4","b","c"] : ["4","b","5","6","9","a","e"]).map(uuid).filter { chars[$0]?.properties.contains(.read) == true }
+        // Read the running digest and patch format only for a possible delta.
+        let inspectDelta = deltaSidecar != nil && (mode == .auto || mode == .delta)
+        let finalReads = inspectDelta ? ["4","b","5","6","9","a","e"] : ["4","b","5","9","e"]
+        preErase = false
+        let codecs = mode == .raw || mode == .delta || image.size < 65536 ? finalReads : finalReads + ["f"]
+        reads = (turbo && !reversed ? ["4","b","c"] : codecs).map(uuid).filter {
+            chars[$0]?.properties.contains(.read) == true
+        }
         p.readValue(for: c)
     }
     public func peripheral(_ p: CBPeripheral, didUpdateValueFor c: CBCharacteristic, error: Error?) {
@@ -275,6 +296,7 @@ public final class Engine: NSObject, ObservableObject, CBCentralManagerDelegate,
                         caps.fast = d.count == 10 && d.prefix(4) == Data("FT01".utf8)
                         if caps.fast { report("FT01 interval=\(Double(d.le(4,2))*1.25)ms phy=\(d[6])/\(d[7]) dle=\(d.le(8,2))") }
                     case uuid("a"): caps.compact = d == Data("DP02".utf8)
+                    case uuid("f"): preErase = d == Data("PE01".utf8)
                     case uuid("e"): caps.xz = d == Data("XZ01".utf8)
                     default: break
                     }
@@ -303,7 +325,7 @@ public final class Engine: NSObject, ObservableObject, CBCentralManagerDelegate,
                              caps: features, capacity: status.capacity, prepared: target)
             }
             let elapsed = now - start
-            DispatchQueue.main.async { [weak self] in
+            self?.sessionQueue.async { [weak self] in
                 guard let self, !self.finished, self.phase == .inspecting, self.peer === p,
                       self.begin == 0, p.state == .connected else { return }
                 do {
@@ -351,7 +373,13 @@ public final class Engine: NSObject, ObservableObject, CBCentralManagerDelegate,
         guard let command = control else { return }
         control = nil
         switch command {
-        case 9: report("RV01 switch acknowledged")
+        case 9:
+            report("RV01 switch acknowledged")
+            // Once the board has acknowledged the handoff it can start
+            // scanning on disconnect. Keep its timer as a fallback.
+            if phase == .negotiating && switchingRoles && !oldDisconnected && peer === p {
+                central?.cancelPeripheralConnection(p)
+            }
         case 2: pump()
         case 3: if phase == .ready && autoReboot { reboot() }
         case 5:
@@ -359,7 +387,14 @@ public final class Engine: NSObject, ObservableObject, CBCentralManagerDelegate,
             finish(true)
         default:
             secondHeaderSent = true
-            write(transfer.header(fast: caps.fast)[1])
+            var second = transfer.header(fast: caps.fast)[1]
+            if preErase && (transfer.encoding == .xz01 || transfer.encoding == .zl01) &&
+                p.maximumWriteValueLength(for: .withResponse) >= 134 && mtu >= 134 {
+                second.append(.word(image.size))
+                second.append(image.data.prefix(112))
+                report("PE01 target=\(image.size)")
+            }
+            write(second)
         }
     }
     private func consume(_ s: Status) throws {
@@ -403,7 +438,7 @@ public final class Engine: NSObject, ObservableObject, CBCentralManagerDelegate,
             else if !autoReboot && exitAtReady { finish(true) }
         }
     }
-    public func peripheralIsReady(toSendWriteWithoutResponse peripheral: CBPeripheral) { pump() }
+    public func peripheralIsReady(toSendWriteWithoutResponse peripheral: CBPeripheral) { if peripheral === peer { pump() } }
     private func pump() {
         guard !finished, phase == .sending, control == nil, let p = peer, p.state == .connected else { return }
         guard !backpressure.awaitingResponse, let data = chars[dataUUID] else { return }
@@ -469,11 +504,11 @@ extension Engine: CBPeripheralManagerDelegate {
                 if warmXZ { _ = target.xz }
                 if warmZlib { _ = target.zlib }
                 let elapsed = now - start
-                DispatchQueue.main.async { [weak self] in self?.precomputeTime = elapsed }
+                self?.sessionQueue.async { [weak self] in self?.precomputeTime = elapsed }
             }
         }
         deadline = now + 15
-        rendezvous = CBPeripheralManager(delegate: self, queue: nil)
+        rendezvous = CBPeripheralManager(delegate: self, queue: sessionQueue)
     }
 
     public func peripheralManagerDidUpdateState(_ manager: CBPeripheralManager) {

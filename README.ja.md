@@ -4,6 +4,8 @@
 
 [ダウンロード](https://github.com/jensengao194-spec/ESP32-BLE-FastOTA/releases/latest) · [初期設定](docs/installation.md) · [実測条件](docs/benchmarks.md) · [通信仕様](docs/protocol.md)
 
+**FT2 ソース更新。** 組み込み版は MTU 498 を要求し、進捗通知をまとめ、[PE01](docs/protocol.md#pe01-erase-planning) で書き込み前に予備スロットの消去を計画します。標準設定では消去前にボタンの確認が必要です。この版は[ソースからビルド](docs/installation.md)してください。従来の測定値は当時の版のものです。
+
 FastOTA は BLE だけで ESP32-C3 のアプリを更新します。受信しながらデータを展開または復元し、実行中でない側のスロットを消去して書き込み、読み戻して照合します。イメージ全体の検証に成功してから起動先を切り替えます。初回起動の自己診断で問題が見つかれば、直前の正常なアプリに戻せます。Wi-Fi や圧縮ファイル用の一時パーティションは不要です。
 
 ## アプリのファイルを選ぶだけで自動圧縮

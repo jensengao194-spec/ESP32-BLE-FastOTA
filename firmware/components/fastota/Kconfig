@@ -32,3 +32,31 @@ config FASTOTA_TARGET_PROJECT
     depends on FASTOTA_DEDICATED
     default "fastota_app"
 endmenu
+
+config FASTOTA_PREERASE_ALL
+    bool "Erase the complete PE01 image range before receiving data"
+    depends on FASTOTA_XZ
+    default n
+    help
+        For negotiated compressed full images, finish every sector erase
+        during PREPARE. Otherwise prepare the first block and stay ahead
+        of writes during reception. Never erase the running slot.
+
+config FASTOTA_PREERASE_ON_HANDSHAKE
+    bool "Authorize PE01 erases during local maintenance before confirmation"
+    depends on FASTOTA_XZ && !FASTOTA_DEDICATED
+    default n
+    help
+        Only for controlled maintenance sites. A valid PE01 header from
+        a nearby client can destroy the fallback image before the operator
+        approves DATA, even if the update is cancelled. Never enable on
+        unattended devices. Recovery mode does not grant this authorization.
+
+config FASTOTA_BATCH_ACK
+    bool "Coalesce FT01 progress notifications"
+    default n
+    help
+        Use cumulative credits for sustained transfers. Keep explicit reads,
+        final acknowledgements, retries and state changes immediate.
+        With qualified auto-suspend flash, allow planned XZ01 erases to
+        run ahead when the decoder has caught up.

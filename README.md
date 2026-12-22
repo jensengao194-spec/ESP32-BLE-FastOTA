@@ -4,6 +4,8 @@
 
 [Download](https://github.com/jensengao194-spec/ESP32-BLE-FastOTA/releases/latest) · [Install & enter the FBL](docs/installation.md) · [Benchmarks](docs/benchmarks.md) · [Protocol](docs/protocol.md) · [License](LICENSE)
 
+**FT2 source update.** The embedded receiver requests MTU 498, batches intermediate progress notifications and plans inactive-slot erases with [PE01](docs/protocol.md#pe01-erase-planning). Stock builds require physical approval before erasing. [Build from source](docs/installation.md) to use this revision. Earlier release timings apply to the versions tested.
+
 Update an ESP32-C3 over Bluetooth LE alone. FastOTA reconstructs a full image or a delta in the inactive A/B slot while data is arriving. It checks the written bytes, validates the complete image and keeps the previous application available for rollback. No Wi-Fi setup or separate download partition is needed.
 
 ## One application file, automatic compression

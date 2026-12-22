@@ -74,6 +74,10 @@ static void maintenance(void) {
             printf("FastOTA state=%u error=%u slot=%u\n", state, status[2], status[18]);
             if (state == FASTOTA_CONFIRM) {
                 memcpy(shown, digest, sizeof shown);
+#ifdef CONFIG_FASTOTA_PREERASE_ON_HANDSHAKE
+                if (!recovery && fastota_preerase(shown))
+                    puts("PE01: erasing inactive image while awaiting approval");
+#endif
                 printf("FastOTA CONFIRM ");
                 for (int i = 0; i < 8; ++i)
                     printf("%02X", digest[i]);

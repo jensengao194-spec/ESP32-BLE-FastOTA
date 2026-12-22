@@ -38,3 +38,7 @@ The test script only needs a JDK and a POSIX shell. It uses synthetic data and l
 客户端检查 XZ01 的目标散列、传输散列、wire 大小、XZ 封装和 CRC32、LZMA2 过滤器、字典上限、块索引及目标数据对应的块 CRC32。手机会先解压并比对原文件，开发板还会独立解码、写入和回读校验。只有收到校验完成的 READY，客户端才报告固件已选为启动分区。
 
 点「开始升级」，核对设备与手机上的目标散列前 16 位，确认一致后按一次板上实体键。保持应用在前台。提交前可取消，中断后需检查设备并重新连接。进度由设备确认，100% 时仍需等待 READY。可立即复位或等待约 8 秒自动复位，首次启动自检和回滚结果需另行确认。
+
+### PE01
+
+Compressed full updates automatically negotiate [PE01](../../docs/protocol.md#pe01-erase-planning) for applications of at least 64 KiB when the device supports it and the link allows a 134-byte control write. Approval starts preparation of the inactive slot. Keep the board powered until READY and verify the trial boot. Older boards and patch updates use the original header.

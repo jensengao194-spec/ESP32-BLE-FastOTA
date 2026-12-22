@@ -129,6 +129,15 @@ class Session:
         )
         self.check()
         self.queue = asyncio.Queue()
+        second = b"\x02" + image.sha[15:]
+        if (
+            wire.code in (6, 10)
+            and len(image.data) >= 65536
+            and self.port.maximum >= 134
+            and await self.port.read(15) == b"PE01"
+        ):
+            second += struct.pack("<I", len(image.data)) + image.data[:112]
+        self.check()
         self.started = True
         begin = monotonic()
         try:
@@ -138,7 +147,7 @@ class Session:
                     + image.sha[:15]
                 )
                 self.check()
-                await self.port.control(b"\x02" + image.sha[15:])
+                await self.port.control(second)
                 self.emit("confirm", digest=image.sha.hex().upper()[:16])
                 while True:
                     status = await self.update()

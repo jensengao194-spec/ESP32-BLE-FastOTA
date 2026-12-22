@@ -4,6 +4,8 @@
 
 [Downloads](https://github.com/jensengao194-spec/ESP32-BLE-FastOTA/releases/latest) · [Installation und FBL-Start](docs/installation.md) · [Messungen](docs/benchmarks.md) · [Protokoll](docs/protocol.md)
 
+**FT2 im Quellcode.** Die eingebettete Variante fordert eine MTU von 498 an, bündelt Fortschrittsmeldungen und plant das Löschen der inaktiven Partition mit [PE01](docs/protocol.md#pe01-erase-planning). Standardmäßig ist vor dem Löschen eine Bestätigung per Taste erforderlich. [Diese Version aus dem Quellcode bauen](docs/installation.md). Frühere Messwerte gelten für die jeweils getesteten Versionen.
+
 FastOTA aktualisiert die Anwendung auf einem ESP32-C3 ausschließlich über Bluetooth LE. Während des Empfangs entpackt der Controller das vollständige Abbild oder rekonstruiert es aus einem Delta. Er löscht und beschreibt den inaktiven A/B-Slot und liest die Daten zur Kontrolle zurück. Erst nach der vollständigen Prüfung wechselt der Startslot. Schlägt der Selbsttest beim ersten Start fehl, kann der Bootloader zur letzten funktionierenden Version zurückkehren. Ein WLAN und eine temporäre Download-Partition sind überflüssig.
 
 ## Eine Anwendungsdatei mit automatischer Komprimierung

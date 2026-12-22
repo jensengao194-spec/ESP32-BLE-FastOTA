@@ -279,6 +279,14 @@ final class Protocol {
         System.arraycopy(hash,0,cmd,5,15);
         return cmd;
     }
+    static byte[] finishHeader(Image image,int mode,boolean pe,int mtu) {
+        byte[] tail=finishHeader(image.hash);
+        if (!pe || mtu<137 || image.raw.length<65536 || (mode!=6 && mode!=10)) return tail;
+        tail=java.util.Arrays.copyOf(tail,134);
+        put(tail,18,image.raw.length);
+        System.arraycopy(image.raw,0,tail,22,112);
+        return tail;
+    }
     static byte[] finishHeader(byte[] hash) {
         byte[] cmd=new byte[18];
         cmd[0]=2;

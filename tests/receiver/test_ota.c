@@ -16,7 +16,8 @@ static uint8_t image[SIZE], flash[SIZE], digest[32], notice[20];
 static int64_t clock_us;
 size_t test_hash_bytes;
 static unsigned running, boot, used, begins, writes, aborts, ends, selections, restarts, notifications;
-static unsigned programmed, erased;
+static unsigned programmed, erased, grouped_edges;
+static bool prepared;
 static bool mapped, sparse, open_handle, in_callback, busy, no_buffer;
 static enum {
     OK, BAD_BEGIN, BAD_WRITE, CORRUPT_WRITE, BAD_READ, BAD_END, BAD_LENGTH, BAD_BOOT, BAD_READBACK,
@@ -61,7 +62,8 @@ int ble_gatts_add_svcs(const struct ble_gatt_svc_def *svc) {
     check_uuid(chars[7].uuid, 11);
 #ifdef CONFIG_FASTOTA_XZ
     check_uuid(chars[8].uuid, 14);
-    assert(!chars[9].uuid);
+    check_uuid(chars[9].uuid, 15);
+    assert(!chars[10].uuid);
 #else
     assert(!chars[8].uuid);
 #endif
@@ -240,6 +242,7 @@ int esp_ota_begin(const esp_partition_t *p, size_t size, esp_ota_handle_t *h) {
         return ESP_ERR_NO_MEM;
     *h = ++begins;
     used = 0;
+    prepared = false;
     sparse = false;
     open_handle = true;
     if (fault == DROP_BEGIN)
@@ -247,7 +250,7 @@ int esp_ota_begin(const esp_partition_t *p, size_t size, esp_ota_handle_t *h) {
     return 0;
 }
 int esp_ota_write(esp_ota_handle_t h, const void *p, size_t n) {
-    assert(!in_callback && open_handle && !sparse && h == begins && n && n <= 65536 && used + n <= SIZE);
+    assert(!in_callback && open_handle && (!sparse || prepared) && h == begins && n && n <= 65536 && used + n <= SIZE);
     if (fault == BAD_WRITE)
         return ESP_FAIL;
     if (fault == DROP_WRITE || fault == RECONNECT_WRITE)
@@ -255,6 +258,8 @@ int esp_ota_write(esp_ota_handle_t h, const void *p, size_t n) {
     if (fault == RECONNECT_WRITE)
         connect_peer();
     ++writes;
+    if (prepared)
+        for (size_t i = 0; i < n; ++i) assert(flash[used+i] == 0xff);
     memcpy(flash + used, p, n);
     if (fault == CORRUPT_WRITE) flash[used] ^= 1;
     used += n;
@@ -262,7 +267,8 @@ int esp_ota_write(esp_ota_handle_t h, const void *p, size_t n) {
 }
 int esp_ota_resume(const esp_partition_t *p, size_t erase, size_t off, esp_ota_handle_t *h) {
     assert(!in_callback && !open_handle && p == &slots[1 - running] && !erase && !p->encrypted);
-    assert(off && !(off % 4096) && off == used);
+    assert(!(off % 4096) && off == used);
+    prepared = !off;
     if (fault == BAD_RESUME)
         return ESP_ERR_NO_MEM;
     *h = ++begins;
@@ -278,6 +284,7 @@ int esp_partition_erase_range(const esp_partition_t *p, size_t off, size_t n) {
         disconnect();
     memset(flash + off, 0xff, n);
     erased += n;
+    if (n == 65536 && (off == 0 || off == 65536)) grouped_edges |= off ? 2 : 1;
     return ESP_OK;
 }
 int esp_ota_write_with_offset(esp_ota_handle_t h, const void *p, size_t n, uint32_t off) {
@@ -392,7 +399,7 @@ static uint32_t check_status(unsigned state, unsigned error) {
     const uint8_t *b = om.data;
     if (b[1] != state || b[2] != error)
         fprintf(stderr, "expected state %u/%u, got %u/%u\n", state, error, b[1], b[2]);
-    unsigned window = fast_vector || (state == FASTOTA_ERROR && getenv("TEST_FT01")) ? 64 : 32;
+    unsigned window = (fast_vector && state != FASTOTA_IDLE) || (state == FASTOTA_ERROR && getenv("TEST_FT01")) ? 64 : 32;
     assert(b[0] == 1 && b[1] == state && b[2] == error && b[3] == window);
     assert(u32(b + 4) <= u32(b + 8) && u32(b + 12) == SIZE && b[18] == running && b[19] == EXPECT_BOARD);
     return u32(b + 4);
@@ -766,6 +773,96 @@ static void raw_burst(unsigned fragment, bool cancel) {
     puts("PASS raw burst, second-turn growth, cancellation, monotonic credits and last-byte fence");
 }
 
+static void wide_progress(void) {
+    uint32_t size = 98304;
+    uLongf n = compressBound(size);
+    uint8_t *wire = malloc(n + 4);
+    assert(wire && compress2(wire + 4, &n, image, size, 0) == Z_OK);
+    memcpy(wire, &size, 4);
+    uint32_t total = n + 4;
+    sha(image, size, digest);
+    struct os_mbuf first = {.len = 20, .data = {0x86}}, second = {.len = 18, .data = {2}};
+    memcpy(first.data + 1, &total, 4);
+    memcpy(first.data + 5, digest, 15);
+    memcpy(second.data + 1, digest + 15, 17);
+    fast_vector = true;
+    mtu(498);
+    clock_us = 100000;
+    assert(!access_chr(CONTROL, CONN, &first) && !access_chr(CONTROL, CONN, &second));
+    approve();
+    fastota_poll();
+    host_step(NULL);
+    unsigned before = notifications;
+    for (unsigned i = 0; i < 32; ++i) {
+        struct os_mbuf pkt = {.len = 495};
+        pkt.data[0] = i;
+        memcpy(pkt.data + 1, wire + i * 494, 494);
+        clock_us += 5000;
+        assert(!access_chr(DATA, CONN, &pkt));
+        fastota_poll();
+        host_step(NULL);
+        if (i == 23)
+            assert(notifications == before && check_status(FASTOTA_RECEIVE, 0) >= 8192);
+    }
+    assert(notifications == before + 1 && u32(notice + 4) >= 12288);
+    clock_us += 23000;
+    fastota_poll();
+    host_step(NULL);
+    assert(notifications == before + 1);
+    clock_us += 1000;
+    host_step(NULL);
+    assert(notifications == before + 2 && u32(notice + 4) == 32 * 494);
+    free(wire);
+    fastota_cancel();
+    expect_failure(3);
+    puts("PASS FT01 MTU 498 cumulative credits and short-window idle flush");
+}
+
+static void batched_progress(void) {
+    uint32_t size = 864;
+    sha(image, size, digest);
+    struct os_mbuf first = {.len = 20, .data = {0x81}}, second = {.len = 18, .data = {2}};
+    memcpy(first.data + 1, &size, 4);
+    memcpy(first.data + 5, digest, 15);
+    memcpy(second.data + 1, digest + 15, 17);
+    fast_vector = true;
+    mtu(247);
+    clock_us = 100000;
+    assert(!access_chr(CONTROL, CONN, &first) && !access_chr(CONTROL, CONN, &second));
+    approve();
+    fastota_poll();
+    host_step(NULL);
+    unsigned before = notifications;
+    assert(notice[1] == FASTOTA_RECEIVE && u32(notice + 4) == 0);
+    for (int i=0;i<27;i++) {
+        struct os_mbuf pkt = {.len = 33};
+        pkt.data[0] = i;
+        memcpy(pkt.data + 1, image + i*32, 32);
+        assert(!access_chr(DATA, CONN, &pkt));
+        if (i == 23) {
+            clock_us += 5000;
+            fastota_poll();
+            host_step(NULL);
+            assert(notifications == before && check_status(FASTOTA_RECEIVE, 0) == 768);
+            clock_us += 7000;
+            busy = true;
+            host_step(NULL);
+            busy = false;
+            assert(notifications == before);
+            host_step(NULL);
+            assert(notifications == before+1 && u32(notice+4) == 768);
+        }
+    }
+    fastota_poll();
+    host_step(NULL);
+    assert(notifications == before+2 && u32(notice+4) == size && !memcmp(image,flash,size));
+    host_step(NULL);
+    assert(notifications == before+2);
+    fastota_cancel();
+    expect_failure(3);
+    puts("PASS FT01 progress batching: read, short flight, busy retry, final ACK, cancellation");
+}
+
 static void compact_transfer(unsigned size) {
     const unsigned fragment = CONFIG_BT_NIMBLE_ATT_PREFERRED_MTU - 4;
     if (getenv("TEST_BURST")) {
@@ -909,6 +1006,18 @@ static void compressed_transfer(unsigned size, unsigned payload) {
 
 static void vector_transfer(unsigned total, unsigned payload, char **argv) {
     static uint8_t wire[SIZE];
+    bool clear_tail = !strcmp(argv[8], "XZ blank suffix");
+    bool busy_tail = !strcmp(argv[8], "XZ preserve suffix");
+    bool sparse_edge = !strcmp(argv[8], "XZ sparse edge");
+    unsigned end = (total + 4095) & ~4095u;
+    if (clear_tail || busy_tail || sparse_edge) {
+        assert(total > 98304 && end < 131072);
+        memset(flash, sparse_edge ? 0xff : 0x31, 131072);
+        memset(flash + end, 0xff, 131072 - end);
+        if (busy_tail) flash[131071] = 0xa5;
+        if (sparse_edge) flash[0] = flash[65536] = 0;
+        grouped_edges = 0;
+    }
     FILE *f = fopen(argv[4], "rb");
     assert(f);
     uint32_t len = (uint32_t)fread(wire, 1, sizeof wire, f);
@@ -932,10 +1041,80 @@ static void vector_transfer(unsigned total, unsigned payload, char **argv) {
     memcpy(first.data + 1, &len, 4);
     memcpy(first.data + 5, digest, 15);
     memcpy(second.data + 1, digest + 15, 17);
+    bool pe = !strncmp(argv[8], "PE01", 4);
+    bool blank = !strcmp(argv[8], "PE01 blank");
+    if (pe) {
+        assert(end < SIZE);
+        memset(flash, blank ? 0xff : 0x56, end);
+        flash[end] = 0x56;
+        erased = 0;
+        second.len = 134;
+        memcpy(second.data + 18, &total, 4);
+        memcpy(second.data + 22, image, 112);
+        if (!strcmp(argv[8], "PE01 mismatch")) second.data[22 + 48] ^= 1;
+        if (!strcmp(argv[8], "PE01 oversize")) {
+            memset(second.data + 18, 0xff, 4);
+            assert(!access_chr(CONTROL, CONN, &first) && access_chr(CONTROL, CONN, &second));
+            assert(!erased && !begins && !selections);
+            puts("PASS PE01 oversize");
+            return;
+        }
+    }
     assert(!access_chr(CONTROL, CONN, &first) && !access_chr(CONTROL, CONN, &second));
+    if (pe) assert(!erased && !begins);
+    bool cancel_early = !strcmp(argv[8], "PE01 cancel");
+    bool early = !strcmp(argv[8], "PE01 handshake") || !strcmp(argv[8], "PE01 partial") || cancel_early;
+    unsigned rounds = !strcmp(argv[8], "PE01 handshake") ? 33 : 1;
+    if (early) {
+        uint8_t status[20], shown[32];
+        fastota_snapshot(status, shown);
+        app_state = ESP_OTA_IMG_PENDING_VERIFY;
+        assert(!fastota_preerase(shown));
+        app_state = ESP_OTA_IMG_VALID;
+        shown[0] ^= 1;
+        assert(!fastota_preerase(shown));
+        assert(fastota_preerase(digest) && !fastota_preerase(digest));
+        for (unsigned i = 0; i < rounds; ++i) fastota_poll();
+        fastota_snapshot(status, shown);
+        assert(status[1] == FASTOTA_CONFIRM && !used && !selections);
+        assert(erased && erased <= end && (rounds == 1 || erased == end));
+        if (cancel_early) {
+            fastota_cancel();
+            fastota_poll();
+            fastota_snapshot(status, shown);
+            assert(status[1] == FASTOTA_ERROR && !used && !selections && boot == running);
+            assert(!mapped && !open_handle && begins == aborts && !fastota_approve(digest));
+            puts("PASS PE01 cancel before approval");
+            return;
+        }
+    }
     approve();
+    if (pe && !expected) {
+        fastota_poll();
+        assert(!used && prepared);
+#ifdef CONFIG_FASTOTA_PREERASE_ALL
+        assert(erased == (blank ? 0 : end));
+#else
+        assert(erased == (blank ? 0 : early && rounds > 1 ? end : 65536));
+#endif
+    }
     uint8_t state[20], ignored[32];
     unsigned sent = 0, ack = 0, seq = 0;
+    if (!strcmp(argv[8], "XZ host credits")) {
+        // Hold the writer idle while a complete legacy flight arrives.
+        // No credits below the threshold or with only the base ring.
+        fastota_poll();
+        assert(len > 32 * payload && payload == 229);
+        for (unsigned i = 0; i < 32; ++i) {
+            assert(!packet(sent, wire + sent, payload));
+            sent += payload;
+            host_step(NULL);
+            fastota_snapshot(state, ignored);
+            unsigned credit = u32(state + 4);
+            assert(credit == ((i == 31 && !getenv("TEST_SMALL_HEAP")) ? sent : 0));
+            assert(!used && credit < len);
+        }
+    }
     for (unsigned tick = 0;; ++tick) {
         assert(tick <= len + 5000);
         clock_us += 8000;
@@ -968,6 +1147,10 @@ static void vector_transfer(unsigned total, unsigned payload, char **argv) {
     } else {
         assert(state[1] == FASTOTA_READY && boot != running && selections == 1);
         assert(!memcmp(flash, image, total));
+        if (pe) assert(erased == (blank ? 0 : end) && flash[end] == 0x56);
+        if (clear_tail) assert(grouped_edges == 2);
+        if (busy_tail) assert(!grouped_edges && flash[131071] == 0xa5);
+        if (sparse_edge) assert(!grouped_edges);
     }
     assert(!mapped && !open_handle && begins == ends + aborts);
     printf("PASS %s mode %u payload %u error %u\n", argv[8], mode, payload, state[2]);
@@ -1028,6 +1211,10 @@ int main(int argc, char **argv) {
     }
     if (argc == 9)
         vector_transfer(total, payload, argv);
+    else if (getenv("TEST_WIDE_ACK"))
+        wide_progress();
+    else if (getenv("TEST_ACK_BATCH"))
+        batched_progress();
     else if (getenv("TEST_FT01"))
         compact_transfer(total);
     else if (getenv("TEST_ZL01") || getenv("TEST_DP01"))

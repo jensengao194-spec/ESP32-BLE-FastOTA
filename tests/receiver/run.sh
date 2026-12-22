@@ -6,15 +6,17 @@ fw="$here/../../firmware/components/fastota"
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/fastota-tests.XXXXXX")
 trap 'rm -rf "$tmp"' EXIT
 libs=
+preerase=
+if [ "${TEST_PREERASE_ALL:-0}" = 1 ]; then preerase=-DCONFIG_FASTOTA_PREERASE_ALL; fi
 flash_flag=
 if [ "${TEST_SUSPEND:-0}" = 1 ]; then flash_flag=-DCONFIG_SPI_FLASH_AUTO_SUSPEND; fi
 if [ "$(uname -s)" != Darwin ]; then libs=-lcrypto; fi
-"${CC:-cc}" -std=c11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
+"${CC:-cc}" -std=c11 $preerase -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
     -DFASTOTA_HOST_TEST -I"$here" -I"$fw/include" "$here/test_watchdog.c" $libs -o "$tmp/test_watchdog"
 "$tmp/test_watchdog"
-"${CC:-cc}" -std=c11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-omit-frame-pointer \
+"${CC:-cc}" -std=c11 $preerase -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-omit-frame-pointer \
     -DCONFIG_BT_NIMBLE_ATT_PREFERRED_MTU="${TEST_MTU:-247}" \
-    -DFASTOTA_HOST_TEST $flash_flag -DCONFIG_FASTOTA_XZ -DXZ_DEC_PREALLOC -I"$here" -I"$fw/include" \
+    -DFASTOTA_HOST_TEST -DCONFIG_FASTOTA_BATCH_ACK $flash_flag -DCONFIG_FASTOTA_XZ -DXZ_DEC_PREALLOC -I"$here" -I"$fw/include" \
     "$fw/fastota.c" "$fw/xz/xz_dec_lzma2.c" "$fw/xz/xz_dec_stream.c" "$fw/xz/xz_crc32.c" \
     "$here/test_ota.c" $libs -lz -o "$tmp/test_ota"
 "$tmp/test_ota" 0 240 "${1:-}"
@@ -28,6 +30,8 @@ for mode in TEST_ZL01 TEST_DP01; do
     env "$mode=1" "$tmp/test_ota" 0 1
 done
 TEST_FT01=1 "$tmp/test_ota" 1 113
+TEST_ACK_BATCH=1 "$tmp/test_ota" 0 113
+if [ "${TEST_MTU:-247}" = 498 ]; then TEST_WIDE_ACK=1 "$tmp/test_ota" 0 113; fi
 TEST_MBUF_CHAIN=1 "$tmp/test_ota" 0 240
 TEST_NO_MAP=1 TEST_MBUF_CHAIN=1 "$tmp/test_ota" 1 240
 TEST_MBUF_CHAIN=1 TEST_FT01=1 "$tmp/test_ota" 0 113

@@ -30,7 +30,7 @@
 _Static_assert(sizeof(CONFIG_FASTOTA_NAME) <= 30, "scan response name too long");
 static const char *product;
 #ifdef CONFIG_FASTOTA_XZ
-static const ble_uuid128_t xz_uuid = OTA_UUID(14);
+static const ble_uuid128_t xz_uuid = OTA_UUID(14), prepare_uuid = OTA_UUID(15);
 #endif
 static const ble_uuid128_t service_uuid = OTA_UUID(1), control_uuid = OTA_UUID(2),
                            data_uuid = OTA_UUID(3), status_uuid = OTA_UUID(4), codec_uuid = OTA_UUID(5),
@@ -70,6 +70,15 @@ static uint8_t running_slot;
 static portMUX_TYPE mux = portMUX_INITIALIZER_UNLOCKED;
 static struct {
     uint32_t epoch, total, written, accepted, processed;
+#ifdef CONFIG_FASTOTA_BATCH_ACK
+    uint32_t announced;
+    int64_t announced_at;
+#endif
+#ifdef CONFIG_FASTOTA_XZ
+    bool preauthorized;
+    uint32_t preview_size;
+    uint8_t preview[HEADER_BYTES];
+#endif
     uint8_t *extra;
     uint32_t rx_size, rx_origin;
     uint32_t ends[WINDOW]; /* absolute end offsets of unacknowledged packets */
@@ -84,6 +93,7 @@ static struct {
     esp_ota_handle_t handle;
     OtaInflate *z;
 #ifdef CONFIG_FASTOTA_XZ
+    uint32_t planned;
     const uint8_t *view;
     esp_partition_mmap_handle_t mapping;
 #endif
@@ -145,6 +155,10 @@ static void status_locked(uint8_t out[20]) {
 }
 static void transition_locked(uint8_t state, int64_t deadline) {
     s.state = state;
+#ifdef CONFIG_FASTOTA_BATCH_ACK
+    s.announced_at = 0;
+    s.announced = 0;
+#endif
     s.deadline = deadline;
     s.dirty = true;
     s.displayed = false;
@@ -170,6 +184,28 @@ void fastota_snapshot(uint8_t status[20], uint8_t digest[32]) {
     else
         memset(digest, 0, 32);
     portEXIT_CRITICAL(&mux);
+}
+bool fastota_preerase(const uint8_t digest[32]) {
+#ifdef CONFIG_FASTOTA_XZ
+    // Called by the trusted maintenance task only. Never expose as a GATT command.
+    esp_ota_img_states_t state;
+    if (!digest || !base_size || !target || target->encrypted || target->erase_size != BLOCK ||
+        base != esp_ota_get_boot_partition() ||
+        esp_ota_get_state_partition(base, &state) != ESP_OK || state != ESP_OTA_IMG_VALID)
+        return false;
+    int64_t now = esp_timer_get_time();
+    portENTER_CRITICAL(&mux);
+    expire_locked(now);
+    bool ok = s.state == FASTOTA_CONFIRM && s.preview_size && s.displayed && !s.preauthorized &&
+              s.subscribed && s.conn != BLE_HS_CONN_HANDLE_NONE && !memcmp(digest, s.digest, 32);
+    if (ok)
+        s.preauthorized = true;
+    portEXIT_CRITICAL(&mux);
+    return ok;
+#else
+    (void)digest;
+    return false;
+#endif
 }
 bool fastota_approve(const uint8_t digest[32]) {
     int64_t now = esp_timer_get_time();
@@ -230,6 +266,10 @@ static int control_locked(const uint8_t *p, uint16_t n, int64_t now) {
         if (s.delta && !base_size)
             return ERR_IMAGE;
         s.total = get32(p + 1);
+#ifdef CONFIG_FASTOTA_XZ
+        s.preauthorized = false;
+        s.preview_size = 0;
+#endif
         s.accepted = s.written = s.processed = s.first = s.count = 0;
         memcpy(s.digest, p + 5, 15);
         transition_locked(FASTOTA_HEADER, now + 15000000);
@@ -237,6 +277,17 @@ static int control_locked(const uint8_t *p, uint16_t n, int64_t now) {
     case 2:
         if (s.state != FASTOTA_HEADER)
             return ERR_PROTOCOL;
+#ifdef CONFIG_FASTOTA_XZ
+        if (n == 22 + HEADER_BYTES) {
+            uint32_t size = get32(p + 18);
+            if (s.delta || !s.compressed || size < 65536 || size > target->size)
+                return ERR_LENGTH;
+            if (!board_matches(p + 22))
+                return ERR_IMAGE;
+            s.preview_size = size;
+            memcpy(s.preview, p + 22, HEADER_BYTES);
+        } else
+#endif
         if (n != 18)
             return ERR_LENGTH;
         memcpy(s.digest + 15, p + 1, 17);
@@ -330,7 +381,11 @@ static int write_chr(uint16_t conn, uint16_t attr, struct ble_gatt_access_ctxt *
         return BLE_ATT_ERR_READ_NOT_PERMITTED;
     const struct os_mbuf *om = ctxt->om;
     uint16_t n = om ? OS_MBUF_PKTLEN(om) : 0;
+#ifdef CONFIG_FASTOTA_XZ
+    uint8_t control[22 + HEADER_BYTES];
+#else
     uint8_t control[20];
+#endif
     bool bad = !n || n > 4 + PAYLOAD ||
                (!arg && (n > sizeof control || os_mbuf_copydata(om, 0, n, control)));
     int64_t now = esp_timer_get_time();
@@ -423,6 +478,7 @@ static const struct ble_gatt_chr_def characteristics[] = {
 #endif
 #ifdef CONFIG_FASTOTA_XZ
     {.uuid = &xz_uuid.u, .flags = BLE_GATT_CHR_F_READ, .access_cb = read_extension, .arg = "XZ01"},
+    {.uuid = &prepare_uuid.u, .flags = BLE_GATT_CHR_F_READ, .access_cb = read_extension, .arg = "PE01"},
 #endif
     {0}};
 static const struct ble_gatt_svc_def services[] = {
@@ -467,9 +523,11 @@ static void host_work(struct ble_npl_event *event) {
     uint16_t conn = s.conn;
     // A slow erase can block the writer for several connection events.
     // Credit only already buffered bytes and leave a whole window free.
-    // The last byte always waits for the writer's readback.
-    if (s.state == FASTOTA_RECEIVE && !s.compressed && s.rx_size > RING &&
-        s.accepted - s.written >= BLOCK) {
+    // The last byte always waits for the writer's readback. Compressed
+    // streams get normal credits from flush(), so only intervene if
+    // a stalled writer is holding at least half of a window.
+    if (s.state == FASTOTA_RECEIVE && s.rx_size > RING &&
+        (!s.compressed || s.count >= WINDOW / 2) && s.accepted - s.written >= BLOCK) {
         uint32_t limit = s.processed + s.rx_size - RING;
         uint32_t ack = s.accepted < limit ? s.accepted : limit;
         acknowledge_locked(ack < s.total ? ack : s.total - 1);
@@ -477,10 +535,27 @@ static void host_work(struct ble_npl_event *event) {
     /* IDLE is obtained by the initial read. Do not send a delayed IDLE after
      * the client has already written the first header. */
     bool notify = s.subscribed && s.dirty && s.state != FASTOTA_IDLE;
+#ifdef CONFIG_FASTOTA_BATCH_ACK
+    // Batch only intermediate FT01 progress on a continuously fed link.
+    // Report state transitions, retries and the last ACK immediately.
+    // With 494-byte FT01 payloads a 12 KiB credit consumes only 25 of
+    // 64 packets. Small windows still make progress via the idle deadline.
+    bool wide_full = s.compressed && !s.delta && s.payload >= 480 && s.total >= 65536;
+    if (notify && s.state == FASTOTA_RECEIVE && s.fast && s.announced_at &&
+        s.written > s.announced && s.written < s.total &&
+        s.written - s.announced < (wide_full ? 12288u : 4096u) &&
+        timestamp - s.announced_at < (wide_full ? 155000 : 40000) &&
+        timestamp - s.last_packet < (wide_full ? 24000 : 12000))
+        notify = false;
+#endif
     bool ready = s.state == FASTOTA_READY || s.committing;
     bool close = s.state == FASTOTA_READY && s.deadline - timestamp <= 75000;
     if (notify) {
         status_locked(status);
+#ifdef CONFIG_FASTOTA_BATCH_ACK
+        s.announced = s.written;
+        s.announced_at = timestamp;
+#endif
         s.dirty = false;
     }
     portEXIT_CRITICAL(&mux);
@@ -495,6 +570,9 @@ static void host_work(struct ble_npl_event *event) {
         struct os_mbuf *om = ble_hs_mbuf_from_flat(status, sizeof status);
         if (!om || ble_gatts_notify_custom(conn, status_handle, om)) {
             portENTER_CRITICAL(&mux);
+#ifdef CONFIG_FASTOTA_BATCH_ACK
+            s.announced_at = 0;
+#endif
             s.dirty = true;
             portEXIT_CRITICAL(&mux);
         }
@@ -689,6 +767,62 @@ static uint8_t ota_error(esp_err_t rc) {
         return ERR_RESOURCE;
     return rc == ESP_ERR_OTA_VALIDATE_FAILED ? ERR_IMAGE : ERR_FLASH;
 }
+#ifdef CONFIG_FASTOTA_XZ
+static bool dense_xz_tail(uint32_t offset, uint32_t length);
+
+// PE01 uses a single sequential, non-auto-erasing IDF handle. Only the
+// poll task advances erased_to, and only after each erase has succeeded.
+static esp_err_t erase_next(uint32_t epoch) {
+    const uint32_t pos = writer.erased_to;
+    if (pos >= writer.planned)
+        return ESP_OK;
+    if (!current(epoch))
+        return ESP_FAIL;
+    const uint32_t left = writer.planned - pos;
+    const bool group = left >= 65536 || dense_xz_tail(pos, writer.planned);
+    const uint32_t span = group ? 65536 : (left + BLOCK - 1) & ~(BLOCK - 1u);
+    if (pos > target->size || span > target->size - pos)
+        return ESP_FAIL;
+    typedef uint32_t word_t __attribute__((may_alias));
+    const word_t *w = (const word_t *)(writer.view + pos);
+    for (unsigned i = 0; i < span / sizeof(*w); ++i) {
+        if (w[i] == UINT32_MAX)
+            continue;
+        if (!current(epoch) || esp_partition_erase_range(target, pos, span) != ESP_OK)
+            return ESP_FAIL;
+        break;
+    }
+    if (!current(epoch))
+        return ESP_FAIL;
+    writer.erased_to = pos + span;
+    return ESP_OK;
+}
+
+static esp_err_t prepare_erase(uint32_t epoch, uint32_t planned) {
+    writer.planned = 0;
+    if (!planned || !writer.view || target->encrypted || target->erase_size != BLOCK)
+        return ESP_OK;
+    // esp_ota_begin has checked the slot and invalidated the old selection.
+    // Resume at zero with erase_size=0 so esp_ota_write keeps its header
+    // check, without erasing pages for a second time.
+    esp_err_t rc = esp_ota_abort(writer.handle);
+    if (rc != ESP_OK)
+        return rc;
+    writer.open = false;
+    rc = esp_ota_resume(target, 0, 0, &writer.handle);
+    if (rc != ESP_OK)
+        return rc;
+    writer.open = true;
+    writer.planned = planned;
+    rc = erase_next(epoch);
+#ifdef CONFIG_FASTOTA_PREERASE_ALL
+    while (rc == ESP_OK && writer.erased_to < planned)
+        rc = erase_next(epoch);
+#endif
+    return rc;
+}
+#endif
+
 static void prepare(uint32_t epoch, bool compressed, bool delta, bool compact, bool use_xz) {
     if (compressed)
         writer.z = decoder_create(use_xz, delta);
@@ -755,6 +889,13 @@ static void prepare(uint32_t epoch, bool compressed, bool delta, bool compact, b
             z->page = delta ? z->fallback : z->dict;
     }
     writer.epoch = epoch;
+#ifdef CONFIG_FASTOTA_XZ
+    portENTER_CRITICAL(&mux);
+    uint32_t planned = s.epoch == epoch ? s.preview_size : 0;
+    portEXIT_CRITICAL(&mux);
+    if (rc == ESP_OK && current(epoch))
+        rc = prepare_erase(epoch, planned);
+#endif
     int64_t now = esp_timer_get_time();
     portENTER_CRITICAL(&mux);
     if (s.epoch == epoch) {
@@ -766,17 +907,53 @@ static void prepare(uint32_t epoch, bool compressed, bool delta, bool compact, b
             s.rx_origin = 0;
             writer.can_grow = !compressed && s.fast && s.total > 2 * RING &&
                               CONFIG_FASTOTA_FIFO_KIB * 1024 >= 2 * RING;
-            transition_locked(FASTOTA_RECEIVE, now + 30000000);
+            // Preauthorization never grants receive credits.
+            if (s.state == FASTOTA_PREPARE)
+                transition_locked(FASTOTA_RECEIVE, now + 30000000);
         }
     }
     portEXIT_CRITICAL(&mux);
 }
+#ifdef CONFIG_FASTOTA_XZ
+// The final XZ block can require many slow sector erases.
+// Group the tail only when at least half of it is dirty and
+// every whole sector beyond the image is already erased.
+static bool dense_xz_tail(uint32_t offset, uint32_t length) {
+    if (!writer.view || !writer.z || !writer.z->xz || offset % 65536 || offset > target->size ||
+        target->size - offset < 65536 || length <= offset + 32768)
+        return false;
+    unsigned sectors = (length - offset + BLOCK - 1) / BLOCK;
+    typedef uint32_t word_t __attribute__((may_alias));
+    const word_t *words = (const word_t *)(writer.view + offset);
+    unsigned dirty = 0;
+    for (unsigned i = 0; i < 16; ++i) {
+        for (unsigned j = 0; j < BLOCK / 4; ++j) {
+            if (words[i * (BLOCK / 4) + j] == UINT32_MAX)
+                continue;
+            if (i >= sectors)
+                return false;
+            ++dirty;
+            break;
+        }
+    }
+    return dirty >= 8;
+}
+#endif
+
 // Start every transfer with esp_ota_begin and a normal sequential write. This
 // preserves IDF's running-slot, rollback and image magic checks. Only resume
 // at a verified sector boundary. Never mix sequential and offset writes on a
 // handle, and never treat decrypted FF bytes as erased flash.
 static esp_err_t program(uint32_t epoch, const uint8_t *data, size_t n) {
     const uint32_t offset = writer.checked;
+#ifdef CONFIG_FASTOTA_XZ
+    if (writer.planned) {
+        if (offset > writer.planned || n > writer.planned - offset ||
+            offset > writer.erased_to || n > writer.erased_to - offset)
+            return ESP_FAIL;
+        return esp_ota_write(writer.handle, data, n);
+    }
+#endif
     if (!writer.sparse) {
         if (!offset || offset % BLOCK || target->encrypted || target->erase_size != BLOCK)
             return esp_ota_write(writer.handle, data, n);
@@ -833,7 +1010,7 @@ static esp_err_t program(uint32_t epoch, const uint8_t *data, size_t n) {
     // During a full image, erase an aligned 64 KiB group once, as soon
     // as a changed and dirty first sector needs it. The next writes can
     // then run while the controller fills the receive ring. Never erase
-    // past the declared end, before approval, or ahead on sparse patches.
+    // live suffix data, before approval, or ahead on sparse patches.
     uint32_t full_size = 0;
 #ifdef CONFIG_SPI_FLASH_AUTO_SUSPEND
     // A long raw erase can starve GATT on unsuspendable parts. Keep the
@@ -844,7 +1021,12 @@ static esp_err_t program(uint32_t epoch, const uint8_t *data, size_t n) {
     if (writer.z && writer.z->xz)
         full_size = writer.z->expected;
 #endif
-    if (erase && !(offset % 65536) && full_size >= offset + 65536) {
+    bool group = full_size >= offset + 65536;
+#ifdef CONFIG_FASTOTA_XZ
+    if (!group && erase)
+        group = dense_xz_tail(offset, full_size);
+#endif
+    if (erase && !(offset % 65536) && group) {
         if (esp_partition_erase_range(target, offset, 65536) != ESP_OK || !current(epoch))
             return ESP_FAIL;
         writer.erased_to = offset + 65536;
@@ -989,8 +1171,18 @@ static int assemble(uint32_t epoch, OtaInflate *z, uint32_t slice_end) {
         }
         if (z->delta)
             z->remaining -= count;
-        if (z->assembled < HEADER_BYTES && z->assembled + count >= HEADER_BYTES && !board_matches(page))
-            return ERR_IMAGE;
+        if (z->assembled < HEADER_BYTES && z->assembled + count >= HEADER_BYTES) {
+            if (!board_matches(page))
+                return ERR_IMAGE;
+#ifdef CONFIG_FASTOTA_XZ
+            portENTER_CRITICAL(&mux);
+            bool match = s.epoch == epoch && (!s.preview_size ||
+                         (z->expected == s.preview_size && !memcmp(page, s.preview, HEADER_BYTES)));
+            portEXIT_CRITICAL(&mux);
+            if (!match)
+                return ERR_IMAGE;
+#endif
+        }
         z->assembled += count;
         if (!z->copy) {
             p += count;
@@ -1112,6 +1304,24 @@ static void flush(uint32_t epoch, int64_t now) {
         portEXIT_CRITICAL(&mux);
         if (!send)
             return;
+#ifdef CONFIG_FASTOTA_XZ
+        // expand() can emit at most 32 KiB per poll for full streams.
+        // If the decoder has caught up, use the spare airtime to move
+        // planned erases forward. Under load keep the 32 KiB safety margin.
+        uint32_t runway = 32768;
+#if defined(CONFIG_FASTOTA_BATCH_ACK) && defined(CONFIG_SPI_FLASH_AUTO_SUSPEND)
+        if (z && z->xz && !z->delta && !work && n <= 2048 && writer.checked >= 65536)
+            runway = 160 * 1024;
+#endif
+        if (writer.planned && writer.erased_to < writer.planned &&
+            writer.erased_to - writer.checked <= runway && erase_next(epoch) != ESP_OK) {
+            portENTER_CRITICAL(&mux);
+            if (s.epoch == epoch)
+                fail_locked(ERR_FLASH);
+            portEXIT_CRITICAL(&mux);
+            return;
+        }
+#endif
         if (writer.can_grow && n >= BLOCK + BLOCK / 2)
             grow_raw_queue(epoch, offset, stop);
         if (n > room)
@@ -1263,6 +1473,9 @@ void fastota_poll(void) {
     uint8_t state = s.state;
     uint32_t total = s.total;
     bool compressed = s.compressed, delta = s.delta, compact = s.compact, use_xz = s.xz;
+#ifdef CONFIG_FASTOTA_XZ
+    bool preauthorized = s.preauthorized;
+#endif
     bool restart = state == FASTOTA_READY && now >= s.deadline;
     portEXIT_CRITICAL(&mux);
     if (restart)
@@ -1270,6 +1483,23 @@ void fastota_poll(void) {
     retire_stale_writer();
     if (!current(epoch))
         return;
+#ifdef CONFIG_FASTOTA_XZ
+    if (preauthorized && state == FASTOTA_CONFIRM) {
+        if (!writer.open)
+            prepare(epoch, compressed, delta, compact, use_xz);
+        else if (writer.erased_to < writer.planned && erase_next(epoch) != ESP_OK) {
+            portENTER_CRITICAL(&mux);
+            if (s.epoch == epoch)
+                fail_locked(ERR_FLASH);
+            portEXIT_CRITICAL(&mux);
+        }
+    } else if (preauthorized && state == FASTOTA_PREPARE && writer.open && writer.epoch == epoch) {
+        portENTER_CRITICAL(&mux);
+        if (s.epoch == epoch && s.state == FASTOTA_PREPARE)
+            transition_locked(FASTOTA_RECEIVE, now + 30000000);
+        portEXIT_CRITICAL(&mux);
+    } else
+#endif
     if (state == FASTOTA_PREPARE) {
         writer.raw_size = compressed ? 0 : total;
         prepare(epoch, compressed, delta, compact, use_xz);

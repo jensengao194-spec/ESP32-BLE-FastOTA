@@ -1,6 +1,6 @@
 # Opt-in only. Measurements use JEDEC 46 40 16 and an ESP-IDF v6.0.2 bootloader.
 # The generic profile leaves automatic suspend off.
-CONFIG_APP_PROJECT_VER="1.0.0-xmc-d"
+CONFIG_APP_PROJECT_VER="1.1.1-ft2-xmc-d"
 CONFIG_BT_NIMBLE_ATT_PREFERRED_MTU=498
 CONFIG_SPI_FLASH_AUTO_SUSPEND=y
 CONFIG_SPI_FLASH_SUSPEND_TSUS_VAL_US=50

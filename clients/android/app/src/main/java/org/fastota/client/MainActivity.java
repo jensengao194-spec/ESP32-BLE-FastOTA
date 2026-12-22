@@ -215,7 +215,7 @@ public final class MainActivity extends Activity implements BleSession.Listener 
             if (session.cancelable()) session.cancel();
             else if (session.phase==SELECTED) session.reboot();
             else if (plan!=null && !loading) {
-                session.start(plan,image.hash);
+                session.start(plan,image);
                 scroll.post(()->scroll.fullScroll(View.FOCUS_DOWN));
             }
         });
