@@ -1,4 +1,5 @@
 #include "fastota.h"
+#include "app_checks.h"
 #include "sdkconfig.h"
 
 #include <stdlib.h>
@@ -133,7 +134,7 @@ static bool board_matches(const uint8_t *p) {
 #endif
     return p[0] == 0xe9 && p[1] && p[1] <= 16 && p[12] == 5 && !p[13] &&
            p[23] <= 1 && get32(p + 28) >= 256 && get32(p + 32) == 0xabcd5432 &&
-           p[48] && memchr(p + 48, 0, 32) && memchr(p + 80, 0, 32) &&
+           fastota_version_valid((const char *)p + 48) && memchr(p + 80, 0, 32) &&
            !strncmp((const char *)p + 80, product, 32);
 }
 
@@ -231,6 +232,9 @@ static int gap_event(struct ble_gap_event *event, void *arg);
 #include "fastota_reverse.h"
 #endif
 
+#ifdef CONFIG_FASTOTA_SIGNED_ENTRY
+#include "signed_entry.h"
+#endif
 static int control_locked(const uint8_t *p, uint16_t n, int64_t now) {
     switch (p[0]) {
 #ifdef CONFIG_FASTOTA_REVERSE
@@ -291,6 +295,15 @@ static int control_locked(const uint8_t *p, uint16_t n, int64_t now) {
         if (n != 18)
             return ERR_LENGTH;
         memcpy(s.digest + 15, p + 1, 17);
+#ifdef CONFIG_FASTOTA_SIGNED_ENTRY
+        if (grant_active) {
+            grant_active = false;
+            if (now >= grant_deadline || memcmp(grant.digest, s.digest, 32))
+                return ERR_IMAGE;
+            transition_locked(FASTOTA_PREPARE, now + 30000000);
+            return 0;
+        }
+#endif
         transition_locked(FASTOTA_CONFIRM, now + 120000000);
         return 0;
     case 3:
@@ -377,6 +390,9 @@ static int data_locked(const struct os_mbuf *om, uint16_t n, int64_t now) {
 
 static int write_chr(uint16_t conn, uint16_t attr, struct ble_gatt_access_ctxt *ctxt, void *arg) {
     (void)attr;
+#ifdef CONFIG_FASTOTA_SIGNED_ENTRY
+    if (listening) return BLE_ATT_ERR_WRITE_NOT_PERMITTED;
+#endif
     if (ctxt->op != BLE_GATT_ACCESS_OP_WRITE_CHR)
         return BLE_ATT_ERR_READ_NOT_PERMITTED;
     const struct os_mbuf *om = ctxt->om;
@@ -479,6 +495,9 @@ static const struct ble_gatt_chr_def characteristics[] = {
 #ifdef CONFIG_FASTOTA_XZ
     {.uuid = &xz_uuid.u, .flags = BLE_GATT_CHR_F_READ, .access_cb = read_extension, .arg = "XZ01"},
     {.uuid = &prepare_uuid.u, .flags = BLE_GATT_CHR_F_READ, .access_cb = read_extension, .arg = "PE01"},
+#endif
+#ifdef CONFIG_FASTOTA_SIGNED_ENTRY
+    {.uuid = &entry_uuid.u, .flags = BLE_GATT_CHR_F_READ | BLE_GATT_CHR_F_WRITE, .access_cb = entry_access},
 #endif
     {0}};
 static const struct ble_gatt_svc_def services[] = {
@@ -586,6 +605,10 @@ static void host_work(struct ble_npl_event *event) {
     schedule_host(conn == BLE_HS_CONN_HANDLE_NONE && !reversing ? 100 : 5);
 }
 static void disconnect_locked(void) {
+#ifdef CONFIG_FASTOTA_SIGNED_ENTRY
+    collected = 0;
+    grant_active = false;
+#endif
     s.conn = BLE_HS_CONN_HANDLE_NONE;
     s.subscribed = false;
     s.payload = 16;
@@ -604,6 +627,10 @@ static void tune_link(uint16_t conn) {
 static int gap_event(struct ble_gap_event *event, void *arg) {
     (void)arg;
     bool reversed = false;
+#ifdef CONFIG_FASTOTA_SIGNED_ENTRY
+    if (listening && event->type == BLE_GAP_EVENT_CONNECT && !event->connect.status)
+        esp_fill_random(pending_ticket.challenge, sizeof pending_ticket.challenge);
+#endif
 #ifdef CONFIG_FASTOTA_REVERSE
     reverse_event(event);
     reversed = rv.phase != NORMAL;
@@ -727,7 +754,7 @@ bool fastota_start(void) {
 #endif
     if (!product[0] || !memchr(product, 0, 32))
         return false;
-    // Only maintenance mode allocates the ring and brings up the radio.
+    // The optional listener shares the GATT table to keep handles stable across reboot.
     // Cache a checked identity once, outside GAP callbacks. If unavailable,
     // disable deltas and leave both full-image modes operational.
     base = running;
@@ -1515,7 +1542,13 @@ void fastota_poll(void) {
 // prevents a rollback or a new trial from inheriting another app's request.
 static RTC_NOINIT_ATTR volatile uint32_t request[2];
 static uint32_t entry_token(void) {
-    if (xPortInIsrContext() || ring)
+    if (xPortInIsrContext())
+        return 0;
+#ifdef CONFIG_FASTOTA_SIGNED_ENTRY
+    if (ring && !listening)
+#else
+    if (ring)
+#endif
         return 0;
     const esp_partition_t *app = esp_ota_get_running_partition();
     if (!app || (!valid_slot(app, 0) && !valid_slot(app, 1)) || app != esp_ota_get_boot_partition())
@@ -1533,6 +1566,9 @@ bool fastota_enter_fbl(void) {
     uint32_t token = entry_token();
     if (!token)
         return false;
+#ifdef CONFIG_FASTOTA_SIGNED_ENTRY
+    memset(&saved_ticket, 0, sizeof saved_ticket);
+#endif
     request[0] = token;
     request[1] = ~token;
     esp_restart();
@@ -1542,8 +1578,53 @@ bool fastota_enter_fbl(void) {
 bool fastota_take_request(void) {
     uint32_t token = request[0], check = request[1];
     request[0] = request[1] = 0;
-    return token && check == ~token && esp_reset_reason() == ESP_RST_SW && token == entry_token();
+    bool valid = token && check == ~token && esp_reset_reason() == ESP_RST_SW && token == entry_token();
+#ifdef CONFIG_FASTOTA_SIGNED_ENTRY
+    grant = saved_ticket;
+    memset(&saved_ticket, 0, sizeof saved_ticket);
+    grant_active = valid && ticket_valid(&grant);
+    if (grant_active) grant_deadline = esp_timer_get_time() + 90000000;
+#endif
+    return valid;
 }
+#ifdef CONFIG_FASTOTA_SIGNED_ENTRY
+bool fastota_start_listener(void) {
+    if (!entry_token() || ring) return false;
+    listening = true;
+    if (fastota_start()) return true;
+    listening = false;
+    return false;
+}
+
+void fastota_poll_listener(void) {
+    static int64_t restart_at;
+    if (!listening) return;
+    int64_t now = esp_timer_get_time();
+    if (restart_at) {
+        if (now >= restart_at) esp_restart();
+        return;
+    }
+    EntryTicket candidate;
+    portENTER_CRITICAL(&mux);
+    bool ready = collected == 6 && now < frame_deadline;
+    uint32_t epoch = s.epoch;
+    if (ready) {
+        candidate = pending_ticket;
+        collected = 7;
+    }
+    portEXIT_CRITICAL(&mux);
+    if (!ready || !ticket_valid(&candidate)) return;
+    uint32_t token = entry_token();
+    portENTER_CRITICAL(&mux);
+    if (token && s.epoch == epoch && s.conn != BLE_HS_CONN_HANDLE_NONE) {
+        saved_ticket = candidate;
+        request[0] = token;
+        request[1] = ~token;
+        restart_at = now + 300000; // let the final ATT response leave
+    }
+    portEXIT_CRITICAL(&mux);
+}
+#endif
 #else
 bool fastota_enter_fbl(void) { return false; }
 bool fastota_take_request(void) { return false; }

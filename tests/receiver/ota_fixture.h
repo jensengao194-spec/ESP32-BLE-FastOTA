@@ -7,6 +7,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+void esp_fill_random(void *p, size_t n);
 typedef int portMUX_TYPE;
 #define portMUX_INITIALIZER_UNLOCKED 0
 #define portENTER_CRITICAL(lock) do { assert(!*(lock)); ++*(lock); } while (0)
@@ -193,9 +194,9 @@ static inline int os_mbuf_append(struct os_mbuf *om, const void *src, size_t n) 
 #define EXPECT_BOARD 0xc3
 #define TEST_VERSION "test-version"
 #define WRONG_PRODUCT "other_target"
-typedef struct { char project_name[32]; uint8_t app_elf_sha256[32]; } esp_app_desc_t;
+typedef struct { char project_name[32], version[32]; uint8_t app_elf_sha256[32]; } esp_app_desc_t;
 static inline const esp_app_desc_t *esp_app_get_description(void) {
-    static const esp_app_desc_t demo = {.project_name = "fastota_demo"};
+    static const esp_app_desc_t demo = {.project_name = "fastota_demo", .version = "1.2.0"};
     return &demo;
 }
 int esp_ota_get_partition_description(const esp_partition_t *, esp_app_desc_t *);

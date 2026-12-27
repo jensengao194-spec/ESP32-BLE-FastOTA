@@ -60,3 +60,16 @@ config FASTOTA_BATCH_ACK
         final acknowledgements, retries and state changes immediate.
         With qualified auto-suspend flash, allow planned XZ01 erases to
         run ahead when the decoder has caught up.
+
+config FASTOTA_SIGNED_ENTRY
+    bool "Allow signed BLE handoff from the embedded demo"
+    depends on !FASTOTA_DEDICATED && FASTOTA_XZ
+    default n
+    help
+        Enable only for a locally provisioned application on a trusted bench.
+        The application must be safe to stop before polling the listener.
+
+config FASTOTA_SIGNER_HEX
+    string "Uncompressed P-256 public key (lowercase hex)"
+    depends on FASTOTA_SIGNED_ENTRY
+    default ""

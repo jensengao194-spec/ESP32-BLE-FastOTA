@@ -8,7 +8,7 @@ from .image import require
 
 
 def uuid(n):
-    return f"fbb1000{n:x}-29dc-4d46-b1f4-6c527632b45d"
+    return f"fbb100{n:02x}-29dc-4d46-b1f4-6c527632b45d"
 
 
 def check_backend():

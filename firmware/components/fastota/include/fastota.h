@@ -1,5 +1,6 @@
 #pragma once
 
+#include "sdkconfig.h"
 #include <stdbool.h>
 #include <stdint.h>
 #include "fastota_watchdog.h"
@@ -22,6 +23,12 @@ enum fastota_state {
 };
 
 bool fastota_start(void);
+#ifdef CONFIG_FASTOTA_SIGNED_ENTRY
+// Optional normal-mode service. Only poll when the application can safely
+// restart. Do not run alongside fastota_poll or another NimBLE owner.
+bool fastota_start_listener(void);
+void fastota_poll_listener(void);
+#endif
 void fastota_poll(void);
 /* Pass the exact 32 bytes from the displayed CONFIRM snapshot to approve.
  * Take a fresh snapshot for each display update. */

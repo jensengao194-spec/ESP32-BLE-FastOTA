@@ -20,7 +20,7 @@ def merged_defaults(paths):
     return "\n".join(values.values()) + "\n"
 
 
-def build(profile, root, xmc_d=False):
+def build(profile, root, xmc_d=False, signer=None):
     app_only = profile == "application"
     project = ROOT / ("examples/application" if app_only else "firmware")
     name = {"fbl": "fastota_fbl", "application": "fastota_app"}.get(profile, "fastota_demo")
@@ -34,7 +34,10 @@ def build(profile, root, xmc_d=False):
             raise ValueError("XMC-D timing is only for the embedded or fbl receiver")
         sources.append(project / "sdkconfig.xmc-d")
     defaults = output / "profile.defaults"
-    defaults.write_text(merged_defaults(sources))
+    settings = merged_defaults(sources)
+    if signer is not None:
+        settings += f'CONFIG_FASTOTA_SIGNED_ENTRY=y\nCONFIG_FASTOTA_SIGNER_HEX="{signer}"\n'
+    defaults.write_text(settings)
     config = output / "profile.sdkconfig"
     # These files belong exclusively to this script. Preserve the project's
     # own sdkconfig and use isolated build directories for each variant.
@@ -66,6 +69,10 @@ def build(profile, root, xmc_d=False):
         raise RuntimeError("Generic profile must support devices without flash suspend")
     if "CONFIG_SPI_FLASH_FORCE_ENABLE_XMC_C_SUSPEND=y" in options:
         raise RuntimeError("Unsupported XMC-C forced suspend")
+    if signer is not None:
+        required |= {"CONFIG_FASTOTA_SIGNED_ENTRY=y", f'CONFIG_FASTOTA_SIGNER_HEX="{signer}"'}
+    elif "CONFIG_FASTOTA_SIGNED_ENTRY=y" in options:
+        raise RuntimeError("Stock firmware must require local approval")
     if required - options:
         raise RuntimeError("Incomplete profile: " + ", ".join(sorted(required - options)))
     if profile == "minimal" and {"CONFIG_FASTOTA_REVERSE=y", "CONFIG_FASTOTA_XZ=y"} & options:
@@ -85,7 +92,19 @@ if __name__ == "__main__":
     parser.add_argument("--build-root", type=Path, default=ROOT / "build")
     parser.add_argument("--xmc-d", action="store_true",
                         help="opt in to auto-suspend for a qualified 46 40 16 C3 and compatible bootloader")
+    parser.add_argument("--signer-public", type=Path, help="opt-in embedded SG01 public point (.sec1, 65 bytes)")
     args = parser.parse_args()
+    signer = None
+    if args.signer_public is not None:
+        if args.profile != "embedded":
+            parser.error("--signer-public requires embedded")
+        point = args.signer_public.read_bytes()
+        if len(point) != 65 or point[0] != 4:
+            parser.error("Expected an uncompressed P-256 point, never a private key")
+        from cryptography.hazmat.primitives.asymmetric import ec
+        ec.EllipticCurvePublicKey.from_encoded_point(ec.SECP256R1(), point)
+        signer = point.hex()
+        args.build_root = args.build_root / "signed"
     if args.xmc_d and args.profile not in ("embedded", "fbl"):
         parser.error("--xmc-d requires the embedded or fbl profile")
     if args.xmc_d:
@@ -95,7 +114,7 @@ if __name__ == "__main__":
         parser.error("Activate the ESP-IDF environment first.")
     variants = ("embedded", "minimal", "fbl", "application") if args.profile == "all" else (args.profile,)
     for variant in variants:
-        build(variant, args.build_root.resolve(), args.xmc_d)
+        build(variant, args.build_root.resolve(), args.xmc_d, signer)
     if args.profile == "all":
         tables = [(args.build_root / p / "partition_table/partition-table.bin").read_bytes()
                   for p in ("fbl", "application")]

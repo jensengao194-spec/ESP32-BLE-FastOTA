@@ -142,9 +142,19 @@ void app_main(void) {
     puts("FastOTA USB: type fbl and press Enter for maintenance.");
 #endif
     fflush(stdout);
+#ifdef CONFIG_FASTOTA_SIGNED_ENTRY
+#if defined(CONFIG_ESP_PHY_CALIBRATION_AND_DATA_STORAGE) || defined(CONFIG_BT_NIMBLE_NVS_PERSIST)
+    ESP_ERROR_CHECK(nvs_flash_init());
+#endif
+    if (!fastota_start_listener())
+        puts("Signed listener unavailable. Use local entry.");
+#endif
     int64_t began = -1;
     for (;;) {
         ESP_ERROR_CHECK(esp_task_wdt_reset());
+#ifdef CONFIG_FASTOTA_SIGNED_ENTRY
+        fastota_poll_listener();
+#endif
         bool enter = false;
 #ifdef CONFIG_FASTOTA_USB_COMMAND
         enter = console_request();

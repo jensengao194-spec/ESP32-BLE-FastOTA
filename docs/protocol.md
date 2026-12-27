@@ -1,6 +1,6 @@
 # FastOTA v1 over BLE
 
-All integers are unsigned little-endian. All UUIDs have the form `fbb1000N-29dc-4d46-b1f4-6c527632b45d`, where N is a single hex digit. The advertising name defaults to `FastOTA-C3`. Discover by service UUID and select a specific peripheral. No network or pairing is required by the demo.
+All integers are unsigned little-endian. Base protocol UUIDs have the form `fbb1000N-29dc-4d46-b1f4-6c527632b45d`, where N is a single hex digit. The advertising name defaults to `FastOTA-C3`. Discover by service UUID and select a specific peripheral. No network or pairing is required by the demo.
 
 | N | Purpose | Method |
 |---|---|---|
@@ -105,3 +105,12 @@ A prepared .fxz sidecar contains ASCII XZ01, SHA-256 of the complete target (32 
 ## RV01 optional reverse connection
 
 Read characteristic `fbb1000c-29dc-4d46-b1f4-6c527632b45d` and require ASCII RV01. While the selected peripheral is IDLE and subscribed, the client publishes a fresh random 128-bit service UUID with a single Notify characteristic `fbb1000d-29dc-4d46-b1f4-6c527632b45d`. Advertise that service and write Control 09 followed by the 16 bytes of its UUID in network order. After the write response the board closes the first link, scans for this UUID, connects and subscribes. The host reattaches to the same identified board, re-discovers all characteristics and starts from IDLE. GATT roles stay unchanged. The board reverts to ordinary advertising after a failed rendezvous. The rendezvous is for routing, not authentication. Physical approval is still required.
+
+## Optional SG01 handoff
+
+[Provisioning and operating limits](signed-entry.md). Only locally provisioned embedded builds add the acknowledged read/write characteristic `fbb10010-29dc-4d46-b1f4-6c527632b45d`. Standard builds omit it. In listener mode regular CONTROL and DATA writes are rejected.
+
+1. Read `SG01` plus a 16-byte random challenge generated on connection. Check the selected device ID, project, active slot and capacity.
+2. Sign the exact 52 bytes `SG01 || challenge || SHA256(app.bin)` with ECDSA P-256 and SHA-256. Send `SHA256(app.bin) || r || s` with 32-byte big-endian r and s. Each of six acknowledged writes has a one-byte index (0 through 5) and 16 bytes of this 96-byte payload. Complete the sequence within five seconds on the same connection. An ATT response acknowledges a fragment only.
+3. The application verifies outside the BLE callback, checks the running and selected slot, retains the ticket and restarts. Only a matching software reset consumes the request. The loader checks the signature again. Reconnect to the same ID and read `FB01` plus the original challenge before BEGIN. A manual loader returns 20 zero bytes. The challenge is public.
+4. Complete both header writes within 90 seconds of grant creation. Only an exact 32-byte digest match may enter PREPARE automatically. A mismatch, expiry or disconnect consumes the grant. A new manual transfer requires a fresh press. All normal data checks, readback and boot checks still apply.

@@ -34,7 +34,10 @@ jobs:
             bash -ec 'python tools/build_firmware.py all
               python tools/package_firmware.py
               python tools/verify_firmware.py dist/*.zip
-              python tools/build_firmware.py embedded --xmc-d'
+              python tools/build_firmware.py embedded --xmc-d
+              python tools/signed_update.py --generate /tmp/fastota-ci
+              python tools/build_firmware.py embedded --signer-public /tmp/fastota-ci/public.sec1
+              python -m unittest discover -s tests -p test_signed.py -v'
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: firmware

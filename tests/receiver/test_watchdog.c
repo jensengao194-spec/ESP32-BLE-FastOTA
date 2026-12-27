@@ -3,14 +3,14 @@
 #include "../../firmware/components/fastota/fastota_watchdog.c"
 #include <stdio.h>
 
-static const esp_partition_t slots[] = {
-    {.type = ESP_PARTITION_TYPE_APP, .subtype = ESP_PARTITION_SUBTYPE_APP_OTA_0, .address = 0x10000},
-    {.type = ESP_PARTITION_TYPE_APP, .subtype = ESP_PARTITION_SUBTYPE_APP_OTA_1, .address = 0x200000}
+static esp_partition_t slots[] = {
+    {.type = ESP_PARTITION_TYPE_APP, .subtype = ESP_PARTITION_SUBTYPE_APP_OTA_0, .address = 0x10000, .size = 0x1f0000},
+    {.type = ESP_PARTITION_TYPE_APP, .subtype = ESP_PARTITION_SUBTYPE_APP_OTA_1, .address = 0x200000, .size = 0x1f0000}
 };
 static unsigned running, selected, rollbacks;
 static int reason;
 static esp_ota_img_states_t state;
-static bool absent, wrong_product, damaged;
+static bool bad_version, absent, wrong_product, damaged;
 static uint8_t partition_count = 2;
 
 int esp_reset_reason(void) { return reason; }
@@ -29,6 +29,7 @@ int esp_ota_get_state_partition(const esp_partition_t *part, esp_ota_img_states_
 int esp_ota_get_partition_description(const esp_partition_t *part, esp_app_desc_t *desc) {
     assert(part == slots + (1 - running));
     *desc = *esp_app_get_description();
+    if (bad_version) desc->version[0] = 1;
     if (wrong_product)
         desc->project_name[0] ^= 1;
     return ESP_OK;
@@ -96,6 +97,18 @@ int main(void) {
     four();
     boot(ESP_RST_WDT, 5);
     wrong_product = false;
+    bad_version = true;
+    four();
+    boot(ESP_RST_WDT, 5);
+    bad_version = false;
+    slots[0].size -= 4096;
+    four();
+    boot(ESP_RST_WDT, 5);
+    slots[0].size += 4096;
+    slots[0].address += 65536;
+    four();
+    boot(ESP_RST_WDT, 5);
+    slots[0].address -= 65536;
     damaged = true;
     four();
     boot(ESP_RST_WDT, 5);

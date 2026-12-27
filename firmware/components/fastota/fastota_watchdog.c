@@ -1,4 +1,5 @@
 #include "fastota_watchdog.h"
+#include "app_checks.h"
 #include <stdbool.h>
 #include <stdint.h>
 #include <string.h>
@@ -31,12 +32,18 @@ static bool can_fall_back(const esp_partition_t *app) {
     const esp_partition_t *peer = esp_ota_get_next_update_partition(app);
     esp_ota_img_states_t state;
     esp_app_desc_t desc;
+    if (!peer || !app->size || peer->size != app->size ||
+        (app->address | peer->address) % 65536 || app->size % 4096 ||
+        (app->address < peer->address ? peer->address - app->address :
+                                        app->address - peer->address) < app->size)
+        return false;
     // IDF's invalidation API acts on the selected OTA record. Never mark
     // another slot invalid when the running and selected partitions differ.
-    return app == esp_ota_get_boot_partition() && peer && peer->type == ESP_PARTITION_TYPE_APP &&
+    return app == esp_ota_get_boot_partition() && peer->type == ESP_PARTITION_TYPE_APP &&
            peer->subtype == (app->subtype ^ 1) && peer->address != app->address &&
            esp_ota_get_state_partition(peer, &state) == ESP_OK && state == ESP_OTA_IMG_VALID &&
            esp_ota_get_partition_description(peer, &desc) == ESP_OK &&
+           fastota_version_valid(desc.version) &&
            !strncmp(desc.project_name, esp_app_get_description()->project_name, sizeof desc.project_name);
 }
 

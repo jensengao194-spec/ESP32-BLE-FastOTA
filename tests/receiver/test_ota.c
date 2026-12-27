@@ -63,7 +63,12 @@ int ble_gatts_add_svcs(const struct ble_gatt_svc_def *svc) {
 #ifdef CONFIG_FASTOTA_XZ
     check_uuid(chars[8].uuid, 14);
     check_uuid(chars[9].uuid, 15);
+#ifdef CONFIG_FASTOTA_SIGNED_ENTRY
+    check_uuid(chars[10].uuid, 16);
+    assert(!chars[11].uuid);
+#else
     assert(!chars[10].uuid);
+#endif
 #else
     assert(!chars[8].uuid);
 #endif
@@ -573,7 +578,7 @@ static void failures(void) {
     expect_failure(3);
     assert(!writes);
 
-    unsigned invalid[] = {0, 1, 3, 12, 13, 23, 32, 80, 88};
+    unsigned invalid[] = {0, 1, 3, 12, 13, 23, 32, 48, 80, 88};
     for (unsigned i = 0; i < sizeof invalid / sizeof *invalid; ++i) {
         uint8_t bad[120];
         memcpy(bad, image, sizeof bad);
@@ -1156,10 +1161,17 @@ static void vector_transfer(unsigned total, unsigned payload, char **argv) {
     printf("PASS %s mode %u payload %u error %u\n", argv[8], mode, payload, state[2]);
 }
 
+#ifdef CONFIG_FASTOTA_SIGNED_ENTRY
+#include "signed_cases.h"
+#endif
 int main(int argc, char **argv) {
     assert(argc >= 3);
     running = boot = (unsigned)atoi(argv[1]);
+#ifndef CONFIG_FASTOTA_SIGNED_ENTRY
     test_entry();
+#else
+    if (!getenv("SG_CASE")) test_entry();
+#endif
     unsigned payload = (unsigned)atoi(argv[2]);
     unsigned total = payload == 113 ? SIZE : 32784;
     for (unsigned i = 288; i < total; ++i)
@@ -1172,6 +1184,13 @@ int main(int argc, char **argv) {
     memcpy(image + 32, "\x32\x54\xcd\xab", 4);
     memcpy(image + 48, TEST_VERSION, sizeof TEST_VERSION);
     memcpy(image + 80, "fastota_demo", sizeof "fastota_demo");
+#ifdef CONFIG_FASTOTA_SIGNED_ENTRY
+    if (getenv("SG_CASE")) {
+        signed_case(getenv("SG_CASE"));
+        printf("PASS SG01 %s\n", getenv("SG_CASE"));
+        return 0;
+    }
+#endif
     ++otadata.size;
     assert(!fastota_start());
     --otadata.size;

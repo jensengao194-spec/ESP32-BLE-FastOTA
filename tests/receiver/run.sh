@@ -39,3 +39,14 @@ TEST_MBUF_CHAIN=1 TEST_FT01=1 TEST_BURST=1 "$tmp/test_ota" 1 113
 TEST_MBUF_CHAIN=1 TEST_FT01=1 TEST_BURST=1 TEST_SMALL_HEAP=1 "$tmp/test_ota" 0 113
 TEST_MBUF_CHAIN=1 TEST_ZL01=1 "$tmp/test_ota" 1 113
 python3 "$here/vectors.py" "$tmp/test_ota" "$tmp" "${1:-}"
+
+if [ "${TEST_MTU:-247}" = 247 ] && [ "${TEST_SMALL_HEAP:-0}" = 0 ]; then
+"${CC:-cc}" -std=c11 $preerase -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-omit-frame-pointer \
+    -DCONFIG_BT_NIMBLE_ATT_PREFERRED_MTU="${TEST_MTU:-247}" \
+    -DCONFIG_FASTOTA_SIGNED_ENTRY -DFASTOTA_HOST_TEST -DCONFIG_FASTOTA_BATCH_ACK $flash_flag -DCONFIG_FASTOTA_XZ -DXZ_DEC_PREALLOC -I"$here" -I"$fw/include" \
+    "$here/signed_receiver.c" "$fw/xz/xz_dec_lzma2.c" "$fw/xz/xz_dec_stream.c" "$fw/xz/xz_crc32.c" \
+    "$here/test_ota.c" $libs -lz -o "$tmp/signed"
+    for scenario in valid bad-signature wrong-image expired replay reorder timeout disconnect slot; do
+        SG_CASE="$scenario" "$tmp/signed" 0 113
+    done
+fi

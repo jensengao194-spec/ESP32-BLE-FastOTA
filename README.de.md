@@ -6,6 +6,8 @@
 
 FastOTA wird einmal per USB installiert. Danach kannst du deinen ESP32-C3 per Bluetooth vom Computer oder Smartphone aus aktualisieren. Wähle eine einzige Anwendungsdatei mit der Endung `.bin` und lass die automatische Komprimierung eingeschaltet. Das Board schreibt in die inaktive Partition und wechselt erst nach erfolgreicher Prüfung. WLAN ist nicht erforderlich.
 
+**Neu in 1.2** · Ist BOOT schwer erreichbar, kannst du [einen eigenen öffentlichen Schlüssel einrichten](docs/signed-entry.md) und Updates über Python starten. Die fertigen Downloads erfordern weiterhin einen Tastendruck.
+
 **Das Board fehlt in der Geräteliste?** Lass es normal starten, halte BOOT mindestens 1,2 Sekunden gedrückt und lass die Taste los. Suche nach dem automatischen Neustart nach `FastOTA-C3`. Während des Resets muss BOOT frei bleiben.
 
 ## Beim ersten Mal
