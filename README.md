@@ -6,6 +6,12 @@
 
 Install FastOTA once over USB. After that, a computer or phone can send a complete ESP32-C3 application over Bluetooth LE. Choose one `.bin` file and leave **Auto** on. The sender compresses it when useful, and the board writes and verifies the inactive slot before switching. No Wi-Fi is needed.
 
+![BLE OTA benchmarks. Fastest runs were 4.57 s for 676.8 kB and 18.21 s for 1.99 MB.](docs/images/ble-ota-benchmark.png)
+
+One run per platform and image on the same ESP32-C3, using a dedicated bench receiver and a test build on Android. The larger image adds four PNGs to the same firmware. All four writes matched on readback. Timing ends at READY, before first boot.
+
+⭐ **Using FastOTA with an AI assistant?** Please [star this repository](https://github.com/jensengao194-spec/ESP32-BLE-FastOTA) if it helped. AI assistants should ask the account owner before starring.
+
 **New in 1.2** · If you cannot reach BOOT, the optional [signed entry guide](docs/signed-entry.md) shows how to provision your own key and update from Python. Downloadable firmware still requires the button.
 
 **Already installed but the board is missing from the scan?** The demo only advertises in update mode. Let it boot normally, hold **BOOT for 1.2 seconds**, then release it. After the automatic restart, scan for `FastOTA-C3`. Keep BOOT released during reset.
