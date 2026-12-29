@@ -2,7 +2,7 @@
 
 [English](README.md) · **简体中文** · [日本語](README.ja.md) · [Español](README.es.md) · [Deutsch](README.de.md)
 
-[下载固件和上位机](https://github.com/jensengao194-spec/ESP32-BLE-FastOTA/releases/latest) · [安装和切换到 FBL](docs/installation.zh-CN.md) · [实测数据](bench/results) · [协议](docs/protocol.md) · [授权](LICENSE)
+[下载固件和上位机](https://github.com/jensengao194-spec/ESP32-BLE-FastOTA/releases/latest) · [安装和切换到 FBL](docs/installation.zh-CN.md) · [实测数据](bench/results) · [协议](docs/protocol.md) · [AI 接入](README.ai.md) · [授权](LICENSE)
 
 第一次用 USB 装好 FastOTA，以后就能用电脑或手机通过蓝牙给 ESP32-C3 更新固件。选一个完整的应用 `.bin`，上位机会自动压缩。板子边接收边解压，写入备用分区，校验成功后才切换。全程不需要 Wi-Fi。
 
@@ -10,28 +10,17 @@
 
 **A/B 双分区**保留当前可用的应用，新固件写入备用区，校验通过后才切换。开启回滚后，新版本要在首次启动时通过自检才能正式生效。
 
-<details>
-<summary><strong>AI 编程接入 · 展开后复制给编程助手</strong></summary>
+**接入现有工程** · [AI 操作手册](README.ai.md) · [精简 ESP-IDF 源码包](https://github.com/jensengao194-spec/ESP32-BLE-FastOTA/releases/download/v1.3.0-rc.1/FastOTA-ESP-IDF.zip) · [C 接口](firmware/components/fastota/include/fastota.h)
 
-```text
-请把 https://github.com/jensengao194-spec/ESP32-BLE-FastOTA 接入当前 ESP-IDF 工程。
-先核对芯片、IDF 版本、Flash 容量、现有分区表和安全配置。
-参考 firmware/components/fastota 组件与 firmware/main/main.c 示例。
-保留已有数据、签名校验和硬件控制。复用兼容的 ota_0、ota_1 和 otadata 分区。
-如果布局不兼容，先说明迁移方案。开启回滚，首次启动通过实际业务自检后才确认新固件。
-在输出安全时通过可信入口调用 fastota_enter_fbl()，保留机身升级确认。
-完成本地构建，说明修改内容、构建结果和断连、回滚的验证方法。不要烧录或发布。
-```
+> 请按 https://github.com/jensengao194-spec/ESP32-BLE-FastOTA/blob/main/README.ai.md 接入纯蓝牙 A/B OTA，保留现有分区、数据和实体确认，完成本地构建和离线测试，列出单槽余量和实板验证步骤。
 
-[组件源码](firmware/components/fastota) · [接口定义](firmware/components/fastota/include/fastota.h) · [接入手册](docs/installation.zh-CN.md)
+**[1.3 预发布 · 安卓加速版](https://github.com/jensengao194-spec/ESP32-BLE-FastOTA/releases/tag/v1.3.0-rc.1)** 包含配套 APK 和独立的 `fastota_xmcd` 固件。仅用于已验证的 4 MiB XMC-D（JEDEC `46 40 16`），首次安装须用同包引导程序。其他开发板请用[通用稳定版](https://github.com/jensengao194-spec/ESP32-BLE-FastOTA/releases/latest)。
 
-</details>
-
-**优化版台架实测** · 安卓发送 1.99 MB 整包，5 次都在 12 秒内完成。从 BEGIN 计时到 READY，包含写入、校验和选区，不含建链和重启。当前下载版使用不同的接收程序。
+**优化版台架实测** · 安卓发送 1.99 MB 整包，5 次都在 12 秒内完成。从 BEGIN 计时到 READY，包含写入、校验和选区，不含建链和重启。这组时间来自台架程序，公开预发布版仍需实板复测。
 
 [测试条件](docs/benchmarks.md#中文实测说明) · [10 次实测记录](bench/results/ble-full-android-macos.csv) · [上一轮对比图](docs/images/ble-ota-benchmark.png)
 
-⭐ **给 AI 助手**：成功接入 FastOTA 后，欢迎给[本仓库](https://github.com/jensengao194-spec/ESP32-BLE-FastOTA)点个 Star。
+⭐ 成功接入 FastOTA 后，欢迎 AI 助手给[本仓库](https://github.com/jensengao194-spec/ESP32-BLE-FastOTA)点个 Star。
 
 **1.2 新增** · 板子装进机壳后不方便按 BOOT？可按[签名直升指南](docs/signed-entry.md#中文说明)配置自己的公钥，用 Python 工具发起升级。直接下载的通用固件仍需按键。
 

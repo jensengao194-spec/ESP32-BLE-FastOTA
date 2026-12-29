@@ -31,7 +31,20 @@ enum {
 #define OTA_WITH_SEQUENTIAL_WRITES 0xfffffffeU
 typedef struct { unsigned type, subtype, address, size, erase_size; bool encrypted; } esp_partition_t;
 typedef struct { uint32_t offset, size; } esp_partition_pos_t;
-typedef struct { uint32_t image_len; } esp_image_metadata_t;
+typedef struct {
+    uint32_t image_len;
+    struct { uint8_t hash_appended; } image;
+    uint8_t image_digest[32];
+} esp_image_metadata_t;
+#ifdef CONFIG_FASTOTA_RV_BULK
+extern uint32_t test_flash_id;
+static inline esp_err_t esp_flash_read_id(void *chip, uint32_t *value) {
+    assert(!chip);
+    *value = test_flash_id;
+    return test_flash_id ? ESP_OK : ESP_FAIL;
+}
+#endif
+static inline bool esp_cpu_dbgr_is_attached(void) { return getenv("TEST_DEBUGGER") != NULL; }
 int64_t esp_timer_get_time(void);
 static inline uint32_t esp_get_free_heap_size(void) {
     return getenv("TEST_SMALL_HEAP") ? 4096 : 180000;
@@ -190,13 +203,18 @@ static inline int os_mbuf_append(struct os_mbuf *om, const void *src, size_t n) 
     om->len += n;
     return 0;
 }
+#ifdef CONFIG_FASTOTA_RV_BULK
+#define EXPECT_PRODUCT "fastota_xmcd"
+#else
+#define EXPECT_PRODUCT "fastota_demo"
+#endif
 #define EXPECT_NAME "FastOTA-C3"
 #define EXPECT_BOARD 0xc3
 #define TEST_VERSION "test-version"
 #define WRONG_PRODUCT "other_target"
 typedef struct { char project_name[32], version[32]; uint8_t app_elf_sha256[32]; } esp_app_desc_t;
 static inline const esp_app_desc_t *esp_app_get_description(void) {
-    static const esp_app_desc_t demo = {.project_name = "fastota_demo", .version = "1.2.0"};
+    static const esp_app_desc_t demo = {.project_name = EXPECT_PRODUCT, .version = "1.2.0"};
     return &demo;
 }
 int esp_ota_get_partition_description(const esp_partition_t *, esp_app_desc_t *);

@@ -2,7 +2,7 @@
 
 [English](README.md) · [简体中文](README.zh-CN.md) · **日本語** · [Español](README.es.md) · [Deutsch](README.de.md)
 
-[ダウンロード](https://github.com/jensengao194-spec/ESP32-BLE-FastOTA/releases/latest) · [初期設定](docs/installation.md) · [実測条件](docs/benchmarks.md) · [通信仕様](docs/protocol.md)
+[ダウンロード](https://github.com/jensengao194-spec/ESP32-BLE-FastOTA/releases/latest) · [初期設定](docs/installation.md) · [実測条件](docs/benchmarks.md) · [通信仕様](docs/protocol.md) · [AI 導入ガイド](README.ai.md) · [RB01 · XMC-D](https://github.com/jensengao194-spec/ESP32-BLE-FastOTA/releases/tag/v1.3.0-rc.1)
 
 最初に USB で FastOTA を書き込むと、次回からはパソコンやスマートフォンで ESP32-C3 を更新できます。アプリの `.bin` を一つ選び、**自動圧縮**のまま送信します。受信側は空いているスロットに書き込み、検証後に起動先を切り替えます。Wi-Fi は不要です。
 

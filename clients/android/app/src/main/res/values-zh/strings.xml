@@ -6,6 +6,10 @@
     <string name="scanning">搜索中…</string>
     <string name="stop">停止</string>
     <string name="disconnect">断开</string>
+    <string name="reverse">尝试蓝牙加速（RB01）</string>
+    <string name="handoff">正在等待所选开发板回连…</string>
+    <string name="before_start">已取消，尚未开始升级。</string>
+    <string name="handoff_error">蓝牙回连失败。请重新连接并取消勾选 RB01，改用直连。</string>
     <string name="connecting">连接中，正在读取设备能力…</string>
     <string name="no_device">未发现 FastOTA 设备。请检查供电和蓝牙广播后重新搜索。</string>
     <string name="unsupported">此设备无法使用低功耗蓝牙。</string>

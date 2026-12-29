@@ -6,7 +6,7 @@ The fastest ESP32-C3 BLE OTA configurations **in our tests** depend on the image
 
 ## Android and macOS full updates
 
-**Android completed all five 1.99 MB full updates in under 12 seconds.** These measurements use an optimized bench receiver on a single ESP32-C3 with XMC-D flash. The downloadable release uses different firmware. The [poster](images/fastota-esp32-c3-super-mini.png) pairs an ESP32-C3 Super Mini illustration with [ten hardware measurements](../bench/results/ble-full-android-macos.csv).
+**Android completed all five 1.99 MB full updates in under 12 seconds.** These measurements use an optimized bench receiver on a single ESP32-C3 with XMC-D flash. The [RB01 preview](https://github.com/jensengao194-spec/ESP32-BLE-FastOTA/releases/tag/v1.3.0-rc.1) ports the optimizations to a demo that requires a button press. These are measurements of the original bench build. The [poster](images/fastota-esp32-c3-super-mini.png) pairs an ESP32-C3 Super Mini illustration with [ten hardware measurements](../bench/results/ble-full-android-macos.csv).
 
 | Firmware | Original → XZ01 | Sender | Runs | BEGIN → READY | Transfer (kB/s) | Effective (kB/s) | Connect → READY |
 |---|---:|---|---:|---:|---:|---:|---:|
@@ -23,7 +23,7 @@ The vivo V2301A started at 7.5 ms. For the large image the C3 requested longer c
 
 ### 中文实测说明
 
-同一块 ESP32-C3 使用 XMC-D Flash 和优化版台架接收程序。当前下载版使用不同的接收程序。图中是 ESP32-C3 Super Mini 示意渲染。安卓和 Mac 对两种固件分别发送相同的 XZ01 整包，全程只用蓝牙，不使用差分。
+同一块 ESP32-C3 使用 XMC-D Flash 和优化版台架接收程序。[RB01 预发布版](https://github.com/jensengao194-spec/ESP32-BLE-FastOTA/releases/tag/v1.3.0-rc.1)移植了这些优化，保留实体按键确认。下列数据来自原台架程序，预发布包未复测。图中是 ESP32-C3 Super Mini 示意渲染。安卓和 Mac 对两种固件分别发送相同的 XZ01 整包，全程只用蓝牙，不使用差分。
 
 - **真实固件**从 676,752 字节压缩到 344,788 字节。各测 1 次，安卓 **3.811 秒**，Mac **3.735 秒**。
 - **测试固件**在同一应用中加入 4 张 PNG，从 1,987,472 字节压缩到 1,550,184 字节。安卓 5 次为 11.956、11.758、11.702、11.714 和 11.749 秒，中位数 **11.749 秒**。Mac 3 次的中位数为 **16.494 秒**。

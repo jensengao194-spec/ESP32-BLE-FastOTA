@@ -22,6 +22,12 @@ The test script only needs a JDK and a POSIX shell. It uses synthetic data and l
 4. Tap **Start update**. Compare the first 16 hex digits with the board's prompt and press its button once if they match. Keep the app visible and the board powered. **Cancel update** is available until commit. Reconnect and start over after an error or disconnect. Check the board first if the result is uncertain.
 5. Progress and average KiB/s use cumulative wire bytes confirmed by the board. At 100% wait for **READY**. This means the board reports that it verified and selected the image. Choose **Reboot now** or wait about eight seconds. Check the first-boot self-test and possible rollback on the device.
 
+## RB01
+
+The [XMC-D preview](../../docs/installation.md#xmc-d-preview) adds an optional faster BLE link. Choose an XZ01 full image on a compatible 2M-capable phone and board. Leave **Try a faster BLE link (RB01)** checked. If Android asks for nearby-device advertising, allow it for a temporary random BLE service. If advertising is unavailable before the switch, the original link carries the update. If the switch itself fails, reconnect and uncheck RB01 for a direct retry. No unconfirmed write is replayed. Physical approval remains mandatory.
+
+安卓加速版和 [XMC-D 预发布固件](../../docs/installation.zh-CN.md#xmc-d-加速预发布版)配套使用。支持 2M 的手机连接 RB01 开发板并选中 XZ01 整包后，会显示「尝试蓝牙加速」。手机会短时广播一个随机服务，等待选中的板子回连。广播不可用时仍可直连。发出切换指令后如回连失败，重新连接并取消勾选 RB01 即可直连重试。回连后重新核对项目名、分区、容量和基线摘要，板端仍需按键确认。
+
 ## Implementation and limits
 
 - `Protocol.java` checks image identity, zlib and patch records. `XzCompression.java` uses [XZ for Java 1.13](https://tukaani.org/xz/java.html) to produce a CRC32 stream with a 1 MiB dictionary for applications up to 2 MiB. With less than 24 MiB of heap headroom the sender skips new XZ encoding. Supplied XZ files must pass framing, index, CRC and dictionary checks. Before sending, the client compares decoded bytes with the selected app. The receiver independently reconstructs and verifies the inactive slot. SHA-256 alone cannot authenticate the publisher.

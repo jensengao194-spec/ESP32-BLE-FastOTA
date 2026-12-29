@@ -10,6 +10,13 @@ preerase=
 if [ "${TEST_PREERASE_ALL:-0}" = 1 ]; then preerase=-DCONFIG_FASTOTA_PREERASE_ALL; fi
 flash_flag=
 if [ "${TEST_SUSPEND:-0}" = 1 ]; then flash_flag=-DCONFIG_SPI_FLASH_AUTO_SUSPEND; fi
+if [ "${TEST_RV_BULK:-0}" = 1 ]; then
+    export TEST_MTU=498
+    flash_flag="-DCONFIG_SPI_FLASH_AUTO_SUSPEND -DCONFIG_FASTOTA_RV_BULK"
+    "${CC:-cc}" -std=c11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
+        -I"$fw" "$here/test_bulk.c" -o "$tmp/policy"
+    "$tmp/policy"
+fi
 if [ "$(uname -s)" != Darwin ]; then libs=-lcrypto; fi
 "${CC:-cc}" -std=c11 $preerase -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
     -DFASTOTA_HOST_TEST -I"$here" -I"$fw/include" "$here/test_watchdog.c" $libs -o "$tmp/test_watchdog"

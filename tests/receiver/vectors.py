@@ -1,5 +1,6 @@
 """Generate synthetic vectors for the mocked receiver. Never flash these."""
 import hashlib
+import os
 import lzma
 import random
 import struct
@@ -19,7 +20,7 @@ def header():
     item[29] = 1
     item[32:36] = b"\x32\x54\xcd\xab"
     item[48:56] = b"test.app"
-    item[80:92] = b"fastota_demo"
+    item[80:92] = b"fastota_xmcd" if os.getenv("TEST_RV_BULK") == "1" else b"fastota_demo"
     return bytes(item)
 
 
@@ -110,3 +111,17 @@ for label, bad in [
     run(label, raw, prefix + zlib.compress(bad), mode=8, expected=-1)
 run("DP01 rejects COPY", raw, prefix + zlib.compress(patch), mode=7, expected=-1)
 run("wrong base", raw, word(len(raw)) + bytes(32) + zlib.compress(patch), mode=8, expected=6)
+
+
+if os.getenv("TEST_RV_BULK") == "1":
+    # Place the embedded digest across an 8 KiB write boundary.
+    body = bytearray(header() + rng.randbytes(72 * 8192 - 16 - 288))
+    body[23] = 1
+    full = bytes(body) + hashlib.sha256(body).digest()
+    compressed = xz(full)
+    for case, error in [("valid", 0), ("damaged", 6), ("swapped", 5), ("read fault", 4),
+                        ("canceled", 3), ("header", 5)]:
+        run("PE01 bulk " + case, full, compressed, expected=error)
+    os.environ["TEST_DEBUGGER"] = "1"
+    run("PE01 bulk debugger", full, compressed)
+    run("PE01 bulk damaged", full, compressed, expected=5)

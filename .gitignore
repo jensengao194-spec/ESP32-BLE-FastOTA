@@ -51,3 +51,9 @@ out/
 *.mobileprovision
 .env
 .env.*
+
+# Whole-flash backups and local radio captures
+*.flash
+*.pcap
+*.pcapng
+*.btsnoop

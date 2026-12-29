@@ -30,7 +30,7 @@ import static org.fastota.client.Protocol.*;
 public final class MainActivity extends Activity implements BleSession.Listener {
     private static final int INK=0xff122b38, GRAY=0xff4e6470, TEAL=0xff006d62,
             MINT=0xffd9f4ed, WARN=0xff964107, WHITE=0xffffffff;
-    private static final int BIN=1, PATCH=2, PERMISSIONS=3, ENABLE=4;
+    private static final int BIN=1, PATCH=2, PERMISSIONS=3, ENABLE=4, ADVERTISE=5;
     private final Handler ui=new Handler(Looper.getMainLooper());
     private final ExecutorService files=Executors.newSingleThreadExecutor();
     private final Map<String,Button> results=new LinkedHashMap<>();
@@ -50,6 +50,7 @@ public final class MainActivity extends Activity implements BleSession.Listener 
     private LinearLayout devices;
     private TextView board,link,notice,binInfo,patchInfo,warning,route,hint,digest,stats;
     private Spinner modeSelect;
+    private CheckBox useReverse;
     private Button search,settings,bin,patch,action;
     private ProgressBar progress;
     private final Runnable scanTimeout=()->stopScan(true);
@@ -201,6 +202,11 @@ public final class MainActivity extends Activity implements BleSession.Listener 
         warning=label(second,14,WARN,false,10);
         LinearLayout third=card(content,3,R.string.transfer);
         route=label(third,16,TEAL,true,12);
+        useReverse=new CheckBox(this);
+        useReverse.setText(R.string.reverse);
+        useReverse.setTextColor(TEAL);
+        useReverse.setChecked(true);
+        add(third,useReverse,6);
         hint=label(third,15,INK,false,10);
         hint.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         digest=label(third,16,INK,true,10);
@@ -215,7 +221,13 @@ public final class MainActivity extends Activity implements BleSession.Listener 
             if (session.cancelable()) session.cancel();
             else if (session.phase==SELECTED) session.reboot();
             else if (plan!=null && !loading) {
-                session.start(plan,image);
+                boolean reverse=useReverse.isChecked() && session.canReverse(plan);
+                if (reverse && Build.VERSION.SDK_INT>=31 &&
+                        checkSelfPermission(Manifest.permission.BLUETOOTH_ADVERTISE)!=PackageManager.PERMISSION_GRANTED) {
+                    requestPermissions(new String[]{Manifest.permission.BLUETOOTH_ADVERTISE},ADVERTISE);
+                    return;
+                }
+                session.start(plan,image,reverse);
                 scroll.post(()->scroll.fullScroll(View.FOCUS_DOWN));
             }
         });
@@ -297,6 +309,13 @@ public final class MainActivity extends Activity implements BleSession.Listener 
     }
     @Override public void onRequestPermissionsResult(int request,String[] names,int[] grants) {
         super.onRequestPermissionsResult(request,names,grants);
+        if (request==ADVERTISE) {
+            boolean granted=grants.length==1 && grants[0]==PackageManager.PERMISSION_GRANTED;
+            useReverse.setChecked(granted);
+            if (session!=null && session.phase==AVAILABLE && plan!=null && !loading)
+                session.start(plan,image,granted);
+            return;
+        }
         if (request!=PERMISSIONS) return;
         if (grants.length>0 && Arrays.stream(grants).allMatch(g->g==PackageManager.PERMISSION_GRANTED))
             deviceAction();
@@ -457,7 +476,7 @@ public final class MainActivity extends Activity implements BleSession.Listener 
         String info="";
         if (connected) {
             info=s.product+"  ·  "+getString(R.string.slot,s.slot,size(s.capacity))+"\n"+
-                    (s.fast?"FT01":"BLE")+"  ·  MTU "+s.mtu+
+                    (s.reverseLinked()?"RB01 / FT01":s.fast?"FT01":"BLE")+"  ·  MTU "+s.mtu+
                     (s.txPhy==2 && s.rxPhy==2?"  ·  2M":"")+
                     (s.interval>0?"  ·  "+(s.interval*1.25)+" ms":"")+
                     (s.dle>0?"  ·  DLE "+s.dle:"")+
@@ -481,6 +500,7 @@ public final class MainActivity extends Activity implements BleSession.Listener 
                 connected?R.string.choose_bin:R.string.idle;
         if (connected && image!=null && plan==null) description=0;
         if (active) description=switch (s.phase) {
+            case HANDOFF -> R.string.handoff;
             case SUBMITTING -> R.string.submit;
             case AUTHORIZING -> R.string.confirm;
             case PREPARING -> R.string.prepare;
@@ -491,6 +511,7 @@ public final class MainActivity extends Activity implements BleSession.Listener 
             case CANCELING -> R.string.canceling;
             default -> R.string.idle;
         };
+        show(useReverse,!active && plan!=null && s!=null && s.canReverse(plan));
         display(hint,description==0?"":getString(description));
         show(progress,active); show(stats,active && s.started>0);
         if (active) updateProgress(s);

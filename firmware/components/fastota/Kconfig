@@ -3,7 +3,7 @@ config FASTOTA_NAME
     string "BLE advertising name"
     default "FastOTA-C3"
 config FASTOTA_REVERSE
-    bool "Offer RV01 reverse connection for Apple hosts"
+    bool "Offer RV01 reverse connection for compatible senders"
     depends on BT_NIMBLE_ROLE_CENTRAL && BT_NIMBLE_ROLE_OBSERVER && BT_NIMBLE_GATT_CLIENT
     default y
     help
@@ -73,3 +73,15 @@ config FASTOTA_SIGNER_HEX
     string "Uncompressed P-256 public key (lowercase hex)"
     depends on FASTOTA_SIGNED_ENTRY
     default ""
+
+config FASTOTA_RV_BULK
+    bool "Enable RB01 on qualified ESP32-C3 XMC-D boards"
+    depends on IDF_TARGET_ESP32C3 && FASTOTA_REVERSE && FASTOTA_XZ && FASTOTA_BATCH_ACK
+    depends on SPI_FLASH_AUTO_SUSPEND && SPI_FLASH_AUTO_CHECK_SUSPEND_STATUS
+    depends on !FASTOTA_PREERASE_ALL && !FASTOTA_PREERASE_ON_HANDSHAKE
+    depends on !FASTOTA_DEDICATED && !FASTOTA_SIGNED_ENTRY
+    default n
+    help
+        Use only with verified JEDEC 46 40 16 and a compatible bootloader.
+        Negotiate longer connection events for opted-in senders. Pipeline
+        a separate SHA-256 over readback with writes for large XZ01 apps.

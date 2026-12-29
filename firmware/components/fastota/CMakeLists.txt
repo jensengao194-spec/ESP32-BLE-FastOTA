@@ -4,7 +4,7 @@ if(CONFIG_FASTOTA_XZ)
 endif()
 idf_component_register(SRCS ${sources}
                        INCLUDE_DIRS include
-                       PRIV_REQUIRES bt esp_rom esp_timer app_update esp_partition mbedtls esp_system esp_app_format)
+                       PRIV_REQUIRES bt spi_flash esp_rom esp_timer app_update esp_partition mbedtls esp_system esp_app_format)
 target_compile_options(${COMPONENT_LIB} PRIVATE -O2)
 if(CONFIG_FASTOTA_XZ)
     target_compile_definitions(${COMPONENT_LIB} PRIVATE XZ_DEC_PREALLOC)

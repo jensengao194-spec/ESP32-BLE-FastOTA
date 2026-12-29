@@ -18,6 +18,12 @@ The first two layouts share a product ID. Installing a minimal image over an emb
 
 The dedicated layout keeps one `fastota_fbl` image at `0x390000` in the 384 KiB TEST partition. Only the application is updated over BLE. Both layouts keep `otadata` at `0x3f0000` and use the IDF rollback bootloader. No compressed file or patch partition is required. A 1,894 KiB app fits only the embedded layouts. The dedicated layout is a different initial installation. Never switch layouts via BLE.
 
+## XMC-D preview
+
+The [RB01 preview](https://github.com/jensengao194-spec/ESP32-BLE-FastOTA/releases/tag/v1.3.0-rc.1) has the embedded partition map and a separate product name, `fastota_xmcd`. Use `FastOTA-C3-rv-bulk-xmc-d.zip` only on a qualified 4 MiB XMC-D with JEDEC `46 40 16`. Verify the flash revision and suspend support **before writing**. The application checks the ID again at receiver startup, after the flash driver has already started. A Super Mini label alone is insufficient. Keep the generic firmware if unsure.
+
+Use the matching factory files for the first wired installation. For another RB01 update select `ota/fastota_xmcd.bin` and leave compression on. The [matching Android app](../clients/android/README.md#rb01) offers a reverse link for XZ01. Uncheck it for direct BLE. Mac Turbo retains RV01. See [build and test commands](../README.ai.md#build-and-test).
+
 ## First installation on a blank development board
 
 From the project root, check the archive before extraction with `python3 tools/verify_firmware.py FastOTA-C3-embedded.zip` or the corresponding filename. This checks offsets, partition table, application identity, embedded checksums, XZ output and file manifest. Verify the origin of the archive separately.
@@ -57,7 +63,7 @@ Success restarts the chip immediately. A rejected call returns false, e.g. from 
 
 **Dedicated.** Use the supplied TEST-aware bootloader. Pull GPIO3 low before releasing RESET, keep it low for at least two seconds after release, then release GPIO3. A normal reset with GPIO3 high returns to the selected app. This is independent of application code. A standard BOOT button wired to GPIO9 cannot substitute for GPIO3. See [the dedicated layout](../firmware/partitions.fbl.csv) and [application example](../examples/application).
 
-**Both.** Scan for `FastOTA-C3` and select your board. A host may initially display a cached name such as `nimble`. Match the service and device identifier and check the console digest before pressing the button. Pick the complete target application `.bin` from `ota/`. Auto compression is on by default. A matching patch or prebuilt `.fxz` is optional. A receiver without a suitable codec can use RAW. Never send a merged factory image, the bootloader, a partition table, or the TEST image. A dedicated receiver expects project `fastota_app`. Embedded receivers expect `fastota_demo`. Give separate products distinct project names.
+**Both.** Scan for `FastOTA-C3` and select your board. A host may initially display a cached name such as `nimble`. Match the service and device identifier and check the console digest before pressing the button. Pick the complete target application `.bin` from `ota/`. Auto compression is on by default. A matching patch or prebuilt `.fxz` is optional. A receiver without a suitable codec can use RAW. Never send a merged factory image, the bootloader, a partition table, or the TEST image. A dedicated receiver expects project `fastota_app`. Generic embedded receivers expect `fastota_demo`. The XMC-D preview expects `fastota_xmcd`. Give separate products distinct project names.
 
 Start the transfer. When the console prints `FastOTA CONFIRM`, compare **all 16 hex digits** with the trusted host. On a match, release GPIO9, wait for it to settle, then briefly press and release GPIO9 (around 0.2 seconds). A button already held when CONFIRM appeared cannot approve. Hold for 1.2 seconds to cancel before commit. Idle and error exit after two minutes during ordinary maintenance. Recovery mode stays active. Approval expires in two minutes. Receive inactivity times out after 30 seconds.
 

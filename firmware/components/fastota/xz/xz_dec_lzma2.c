@@ -48,10 +48,14 @@
  * in which the dictionary variables address the actual output
  * buffer directly.
  */
-// FastOTA: LZMA2 only. A 16 KiB ring holds hot history. Older bytes must
+// FastOTA: LZMA2 only. A bounded ring holds hot history. Older bytes must
 // already be verified in the destination. Filters altering output are disabled.
 extern const uint8_t *fastota_history(size_t offset, size_t count);
-#define HOT_HISTORY 16384u
+#ifdef CONFIG_FASTOTA_RV_BULK
+# define HOT_HISTORY 32768u
+#else
+# define HOT_HISTORY 16384u
+#endif
 struct dictionary {
     size_t absolute; /* offset of buf[0] in the reconstructed application */
     size_t previous; /* prior complete windows since latest dictionary reset */
@@ -94,9 +98,8 @@ struct dictionary {
 	uint32_t size_max;
 
 	/*
-	 * Amount of memory currently allocated for the dictionary.
-	 * This is used only with XZ_DYNALLOC. (With XZ_PREALLOC,
-	 * size_max is always the same as the allocated size.)
+	 * Physical buffer size. Preallocated mode can also resolve older
+	 * history from the verified partition, up to size_max.
 	 */
 	uint32_t allocated;
 
@@ -1197,7 +1200,14 @@ XZ_EXTERN struct xz_dec_lzma2 *xz_dec_lzma2_create(enum xz_mode mode,
     s->dict.absolute = s->dict.pos = s->dict.previous = 0;
 
 	if (DEC_IS_PREALLOC(mode)) {
-		s->dict.buf = vmalloc(HOT_HISTORY);
+		s->dict.allocated = HOT_HISTORY;
+		s->dict.buf = vmalloc(s->dict.allocated);
+#ifdef CONFIG_FASTOTA_RV_BULK
+		if (!s->dict.buf) {
+			s->dict.allocated = 16384;
+			s->dict.buf = vmalloc(s->dict.allocated);
+		}
+#endif
 		if (s->dict.buf == NULL) {
 			kfree(s);
 			return NULL;
@@ -1223,7 +1233,8 @@ XZ_EXTERN enum xz_ret xz_dec_lzma2_reset(struct xz_dec_lzma2 *s, uint8_t props)
 		if (s->dict.size > s->dict.size_max)
 			return XZ_MEMLIMIT_ERROR;
 
-		s->dict.end = min(s->dict.size, HOT_HISTORY);
+		s->dict.end = min(s->dict.size, DEC_IS_PREALLOC(s->dict.mode)
+				? s->dict.allocated : HOT_HISTORY);
 
 		if (DEC_IS_DYNALLOC(s->dict.mode)) {
 			if (s->dict.allocated < s->dict.size) {

@@ -25,6 +25,9 @@ jobs:
             CC=clang TEST_MTU="$mtu" TEST_SMALL_HEAP=1 sh tests/receiver/run.sh
           done
           CC=clang TEST_MTU=498 TEST_SUSPEND=1 sh tests/receiver/run.sh
+          CC=clang TEST_RV_BULK=1 sh tests/receiver/run.sh
+      - name: Export the committed ESP-IDF source kit
+        run: sh tools/package_source.sh
       - name: Build with ESP-IDF v6.0.2 and assemble generic layouts
         shell: bash
         run: |
@@ -33,8 +36,11 @@ jobs:
             espressif/idf@sha256:0d8c9773d48a327233f9c1d7c654ff0bcf133ae24503ea2e97a57cfe02b8cb67 \
             bash -ec 'python tools/build_firmware.py all
               python tools/package_firmware.py
-              python tools/verify_firmware.py dist/*.zip
+              python tools/verify_firmware.py dist/FastOTA-C3-*.zip
               python tools/build_firmware.py embedded --xmc-d
+              python tools/build_firmware.py embedded --xmc-d --rv-bulk
+              python tools/package_firmware.py --rv-bulk
+              python tools/verify_firmware.py dist/FastOTA-C3-rv-bulk-xmc-d.zip
               python tools/signed_update.py --generate /tmp/fastota-ci
               python tools/build_firmware.py embedded --signer-public /tmp/fastota-ci/public.sec1
               python -m unittest discover -s tests -p test_signed.py -v'

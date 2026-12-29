@@ -20,10 +20,22 @@ def merged_defaults(paths):
     return "\n".join(values.values()) + "\n"
 
 
-def build(profile, root, xmc_d=False, signer=None):
+BULK_REQUIRED = {
+    "CONFIG_FASTOTA_RV_BULK=y", "CONFIG_SPI_FLASH_AUTO_CHECK_SUSPEND_STATUS=y",
+    "CONFIG_SPI_FLASH_AUTO_SUSPEND=y", "CONFIG_SPI_FLASH_SUSPEND_TSUS_VAL_US=50",
+    "CONFIG_COMPILER_OPTIMIZATION_PERF=y", "CONFIG_MBEDTLS_COMPILER_OPTIMIZATION_PERF=y",
+    "CONFIG_BT_NIMBLE_MSYS_1_BLOCK_COUNT=50", "CONFIG_BT_NIMBLE_TRANSPORT_ACL_FROM_LL_COUNT=50",
+    "CONFIG_BT_NIMBLE_ATT_PREFERRED_MTU=498", "CONFIG_FASTOTA_XZ=y", "CONFIG_FASTOTA_REVERSE=y",
+    "CONFIG_FASTOTA_BATCH_ACK=y", "CONFIG_BT_CTRL_CE_LENGTH_TYPE_CE=y",
+}
+
+
+def build(profile, root, xmc_d=False, signer=None, rv_bulk=False):
     app_only = profile == "application"
     project = ROOT / ("examples/application" if app_only else "firmware")
     name = {"fbl": "fastota_fbl", "application": "fastota_app"}.get(profile, "fastota_demo")
+    if rv_bulk:
+        name = "fastota_xmcd"
     output = root / profile
     output.mkdir(parents=True, exist_ok=True)
     sources = [project / "sdkconfig.defaults"]
@@ -33,6 +45,10 @@ def build(profile, root, xmc_d=False, signer=None):
         if profile not in ("embedded", "fbl"):
             raise ValueError("XMC-D timing is only for the embedded or fbl receiver")
         sources.append(project / "sdkconfig.xmc-d")
+    if rv_bulk:
+        if not xmc_d or profile != "embedded" or signer is not None:
+            raise ValueError("RV bulk requires an embedded XMC-D build with physical confirmation")
+        sources.append(project / "sdkconfig.rv-bulk")
     defaults = output / "profile.defaults"
     settings = merged_defaults(sources)
     if signer is not None:
@@ -44,8 +60,8 @@ def build(profile, root, xmc_d=False, signer=None):
     config.unlink(missing_ok=True)
     args = ["idf.py", "-B", str(output), "-D", f"SDKCONFIG={config}",
             "-D", f"SDKCONFIG_DEFAULTS={defaults}", "-D", "IDF_TARGET=esp32c3"]
-    if profile == "fbl":
-        args += ["-D", "FASTOTA_BUILD_FBL=ON"]
+    args += ["-D", "FASTOTA_BUILD_FBL=" + ("ON" if profile == "fbl" else "OFF"),
+             "-D", "FASTOTA_BUILD_RV_BULK=" + ("ON" if rv_bulk else "OFF")]
     subprocess.run([*args, "build"], cwd=project, check=True)
     options = set(config.read_text().splitlines())
     required = {"CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y", "CONFIG_BOOTLOADER_WDT_ENABLE=y",
@@ -67,6 +83,12 @@ def build(profile, root, xmc_d=False, signer=None):
                      "CONFIG_BT_NIMBLE_ATT_PREFERRED_MTU=498"}
     elif "CONFIG_SPI_FLASH_AUTO_SUSPEND=y" in options:
         raise RuntimeError("Generic profile must support devices without flash suspend")
+    if rv_bulk:
+        required |= BULK_REQUIRED
+        if "CONFIG_FASTOTA_PREERASE_ALL=y" in options:
+            raise RuntimeError("Bulk assembly requires streaming erases")
+    elif {"CONFIG_FASTOTA_RV_BULK=y", "CONFIG_SPI_FLASH_AUTO_CHECK_SUSPEND_STATUS=y"} & options:
+        raise RuntimeError("Unexpected bulk flash settings")
     if "CONFIG_SPI_FLASH_FORCE_ENABLE_XMC_C_SUSPEND=y" in options:
         raise RuntimeError("Unsupported XMC-C forced suspend")
     if signer is not None:
@@ -93,7 +115,11 @@ if __name__ == "__main__":
     parser.add_argument("--xmc-d", action="store_true",
                         help="opt in to auto-suspend for a qualified 46 40 16 C3 and compatible bootloader")
     parser.add_argument("--signer-public", type=Path, help="opt-in embedded SG01 public point (.sec1, 65 bytes)")
+    parser.add_argument("--rv-bulk", action="store_true",
+                        help="RB01 performance build, requires embedded --xmc-d and qualified flash")
     args = parser.parse_args()
+    if args.rv_bulk and (args.profile != "embedded" or not args.xmc_d or args.signer_public):
+        parser.error("--rv-bulk requires embedded --xmc-d without --signer-public")
     signer = None
     if args.signer_public is not None:
         if args.profile != "embedded":
@@ -108,13 +134,13 @@ if __name__ == "__main__":
     if args.xmc_d and args.profile not in ("embedded", "fbl"):
         parser.error("--xmc-d requires the embedded or fbl profile")
     if args.xmc_d:
-        args.build_root = args.build_root / "xmc-d"
+        args.build_root = args.build_root / ("rv-bulk-xmc-d" if args.rv_bulk else "xmc-d")
         print("XMC-D only. Check the flash and bootloader before installing.", flush=True)
     if not shutil.which("idf.py"):
         parser.error("Activate the ESP-IDF environment first.")
     variants = ("embedded", "minimal", "fbl", "application") if args.profile == "all" else (args.profile,)
     for variant in variants:
-        build(variant, args.build_root.resolve(), args.xmc_d, signer)
+        build(variant, args.build_root.resolve(), args.xmc_d, signer, args.rv_bulk)
     if args.profile == "all":
         tables = [(args.build_root / p / "partition_table/partition-table.bin").read_bytes()
                   for p in ("fbl", "application")]

@@ -111,7 +111,57 @@ public final class ProtocolTest {
         w.update(status(length,length,1),23);
         check(w.ack==length && w.ends.isEmpty());
     }
+    static void reverse() {
+        check(serviceId(1).toString().equals("fbb10001-29dc-4d46-b1f4-6c527632b45d"));
+        check(serviceId(17).toString().equals("fbb10011-29dc-4d46-b1f4-6c527632b45d"));
+        byte[] p=new byte[99];
+        copy(p,0,"RB01".getBytes(StandardCharsets.US_ASCII));
+        p[4]=1; p[23]=(byte)0xc3; put(p,16,0x1f0000);
+        copy(p,24,"FT01".getBytes(StandardCharsets.US_ASCII));
+        p[28]=6; p[30]=p[31]=2; p[32]=(byte)251;
+        copy(p,34,"fastota_xmcd".getBytes(StandardCharsets.US_ASCII));
+        p[66]=1;
+        Arrays.fill(p,67,99,(byte)0xab);
+        BulkInfo target=new BulkInfo(p);
+        check(target.product.equals("fastota_xmcd") && target.base.length==32 &&
+                target.dle==251 && target.tx==2 && target.rx==2 && target.interval==6);
+        for (int i:new int[]{0,4,23,24,66}) {
+            byte[] broken=p.clone();
+            broken[i]^=1;
+            rejects(Fault.STATUS,()->new BulkInfo(broken));
+        }
+        byte[] broken=p.clone(); broken[65]=1;
+        rejects(Fault.PRODUCT,()->new BulkInfo(broken));
+        for (int n:new int[]{0,66,67,98,100}) rejects(Fault.STATUS,()->new BulkInfo(Arrays.copyOf(p,n)));
+        for (int i:new int[]{5,6,16,22,34,67}) {
+            byte[] other=p.clone();
+            other[i]^=1;
+            check(!target.sameTarget(new BulkInfo(other)));
+        }
+        p[28]=25;
+        check(target.sameTarget(new BulkInfo(p)));
+        p[66]=0;
+        BulkInfo noBase=new BulkInfo(Arrays.copyOf(p,67));
+        check(noBase.base==null && !noBase.sameTarget(target));
+        for (boolean disconnectFirst:new boolean[]{true,false}) {
+            Handoff h=new Handoff();
+            rejects(Fault.STATUS,h::confirm);
+            check(!h.requested() && !h.attach() && !h.subscribe(true,true));
+            java.util.UUID id=java.util.UUID.fromString("00112233-4455-6677-8899-aabbccddeeff");
+            check(hex(h.request(id)).equals("0900112233445566778899AABBCCDDEEFF06"));
+            rejects(Fault.STATUS,()->h.request(id));
+            rejects(Fault.STATUS,h::closed);
+            check(!h.subscribe(true,true) && !h.attach());
+            h.confirm();
+            check(h.expectingPeer() && !h.subscribe(false,true) && !h.subscribe(true,false));
+            if (disconnectFirst) h.closed();
+            check(!h.attach() && h.subscribe(true,true) && !h.subscribe(true,true));
+            if (!disconnectFirst) { check(!h.attach()); h.closed(); }
+            check(h.attach() && !h.attach());
+        }
+    }
     public static void main(String[] args) throws Exception {
+        reverse();
         Image big=new Image(makeImage(false,65536));
         byte[] preview=finishHeader(big,10,true,137);
         check(preview.length==134 && u32(preview,18)==big.raw.length);

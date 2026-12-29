@@ -9,8 +9,11 @@ import sys
 import zipfile
 from pathlib import Path
 
+from build_firmware import BULK_REQUIRED
 from compress import Image, encode
 
+BULK_PROFILE = "rv-bulk-xmc-d"
+BULK_PRODUCT = "fastota_xmcd"
 ROOT = Path(__file__).resolve().parents[1]
 BASE = [("nvs", 1, 2, 0x9000, 0x6000), ("phy_init", 1, 1, 0xF000, 0x1000)]
 STATE = ("otadata", 1, 0, 0x3F0000, 0x2000)
@@ -62,6 +65,9 @@ def check_app(data, product, capacity):
 def bundle(outputs, profile):
     dedicated = profile == "fbl"
     root = outputs / profile
+    bulk = profile == BULK_PROFILE
+    if bulk:
+        root = root / "embedded"
     app = outputs / "application" if dedicated else root
     table = (root / "partition_table/partition-table.bin").read_bytes()
     table_check(table, dedicated)
@@ -69,14 +75,29 @@ def bundle(outputs, profile):
     settings = (root / "profile.sdkconfig").read_text().splitlines()
     for key in ["CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y", "CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y"]:
         require(key in settings, f"Missing {key}")
-    require("CONFIG_SPI_FLASH_AUTO_SUSPEND=y" not in settings, "Hardware-specific build in generic bundle")
+    require(not {"CONFIG_FASTOTA_SIGNED_ENTRY=y", "CONFIG_FASTOTA_PREERASE_ON_HANDSHAKE=y",
+                 "CONFIG_SPI_FLASH_FORCE_ENABLE_XMC_C_SUSPEND=y"}.intersection(settings),
+            "Unsupported release settings")
+    if bulk:
+        boot_flags = (root / "bootloader/config/sdkconfig.h").read_text().splitlines()
+        require({"#define CONFIG_SPI_FLASH_AUTO_SUSPEND 1",
+                 "#define CONFIG_SPI_FLASH_AUTO_CHECK_SUSPEND_STATUS 1"}.issubset(boot_flags),
+                "Missing XMC-D bootloader configuration")
+        require(BULK_REQUIRED.issubset(settings) and "CONFIG_FASTOTA_PREERASE_ALL=y" not in settings,
+                "Incorrect XMC-D bulk settings")
+    else:
+        require(not {"CONFIG_SPI_FLASH_AUTO_SUSPEND=y", "CONFIG_FASTOTA_RV_BULK=y"}.intersection(settings),
+                "Hardware-specific build in generic bundle")
     require(("CONFIG_FASTOTA_DEDICATED=y" in settings) == dedicated, "Incorrect loader selection")
     if dedicated:
         for key in ["CONFIG_BOOTLOADER_APP_TEST=y", "CONFIG_BOOTLOADER_NUM_PIN_APP_TEST=3",
                     "CONFIG_BOOTLOADER_HOLD_TIME_GPIO=2", 'CONFIG_FASTOTA_TARGET_PROJECT="fastota_app"']:
             require(key in settings, f"Unexpected dedicated loader setting. Missing {key}")
     product = "fastota_app" if dedicated else "fastota_demo"
+    if bulk:
+        product = BULK_PRODUCT
     image = check_app((app / (product + ".bin")).read_bytes(), product, layout(dedicated)[2][-1])
+    require(image.version.endswith("-rv-xmcd") == bulk, "Wrong firmware version for profile")
     boot = (root / "bootloader/bootloader.bin").read_bytes()
     require(32 < len(boot) <= 0x8000 and boot[0] == 0xE9 and boot[12:14] == b"\5\0" and
             boot[23] == 1 and hashlib.sha256(boot[:-32]).digest() == boot[-32:], "Bad C3 bootloader")
@@ -97,6 +118,7 @@ def bundle(outputs, profile):
     content["factory/layout.json"] = (json.dumps({
         "profile": profile, "chip": "esp32c3", "project": product,
         "flash_bytes": 4194304, "slot_bytes": layout(dedicated)[2][-1],
+        **({"requires_jedec": "464016"} if bulk else {}),
         "offsets": {k: hex(v[0]) for k, v in files.items()},
     }, indent=2) + "\n").encode()
     content["ota/" + product + ".bin"] = image.data
@@ -104,7 +126,11 @@ def bundle(outputs, profile):
         content["ota/" + product + ".fxz"] = encode(image, best=True)
     content["READ-ME-FIRST.txt"] = (
         f"FastOTA / {profile} / 4 MiB ESP32-C3 / {product} / {image.version}\n"
-        "The factory folder is for a blank development board only. Back up any existing contents.\n"
+        + ("XMC-D ONLY. Verify 4 MiB and JEDEC 46 40 16 on a qualified board BEFORE writing.\n"
+           "Use this bundle's bootloader. Never send this app to a generic installation.\n"
+           "仅限已验证的 4 MiB XMC-D，写入前核对 JEDEC 46 40 16，必须使用配套引导程序。\n"
+           if bulk else "")
+        + "The factory folder is for a blank development board only. Back up any existing contents.\n"
         "It replaces the bootloader, partition table, app and boot selection. Use only files from this profile.\n"
         "From factory/ with esptool v5: python -m esptool --chip esp32c3 -p PORT write-flash @flash_args\n"
         "For BLE updates, choose only the application .bin in ota/. Compression is automatic. A .fxz is optional.\n"
@@ -120,13 +146,14 @@ def bundle(outputs, profile):
     return content
 
 
-def package(build_root, output, idf):
+def package(build_root, output, idf, rv_bulk=False):
     notices = {"LICENSE": (ROOT / "LICENSE").read_bytes(), "NOTICE.md": (ROOT / "NOTICE.md").read_bytes(),
                "licenses/xz-embedded/COPYING": (ROOT / "firmware/components/fastota/xz/COPYING").read_bytes()}
     for source in IDF_NOTICES:
         notices["licenses/esp-idf/" + source] = (idf / source).read_bytes()
     output.mkdir(parents=True, exist_ok=True)
-    for variant in ("embedded", "minimal", "fbl"):
+    variants = (BULK_PROFILE,) if rv_bulk else ("embedded", "minimal", "fbl")
+    for variant in variants:
         files = {**bundle(build_root, variant), **notices}
         manifest = "".join(f"{hashlib.sha256(v).hexdigest()}  {k}\n" for k, v in sorted(files.items()))
         files["SHA256SUMS"] = manifest.encode("utf-8")
@@ -144,7 +171,8 @@ if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--build-root", type=Path, default=ROOT / "build")
     p.add_argument("--output", type=Path, default=ROOT / "dist")
+    p.add_argument("--rv-bulk", action="store_true", help="package only the qualified XMC-D preview")
     args = p.parse_args()
     if not os.getenv("IDF_PATH"):
         sys.exit("Activate ESP-IDF v6.0.2 so the correct third-party licenses can be included.")
-    package(args.build_root, args.output, Path(os.environ["IDF_PATH"]))
+    package(args.build_root, args.output, Path(os.environ["IDF_PATH"]), args.rv_bulk)

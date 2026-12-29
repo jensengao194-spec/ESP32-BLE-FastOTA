@@ -6,13 +6,19 @@ static const ble_uuid128_t reverse_uuid = OTA_UUID(12), wake_uuid = OTA_UUID(13)
 static struct {
     enum { NORMAL, HANDOFF, SEARCH, CONNECTING, DISCOVER, LINKED, CLOSING } phase;
     ble_uuid128_t token;
+    bool short_interval;
     uint16_t conn, first, last, value, cccd;
     int64_t after, deadline;
 } rv;
 
 static int reverse_request(const uint8_t *p, uint16_t n, int64_t now) {
-    if (n != 17 || s.state != FASTOTA_IDLE || rv.phase != NORMAL)
+    bool short_interval = false;
+#ifdef CONFIG_FASTOTA_RV_BULK
+    short_interval = n == 18 && p[17] == 6;
+#endif
+    if ((n != 17 && !short_interval) || s.state != FASTOTA_IDLE || rv.phase != NORMAL)
         return ERR_PROTOCOL;
+    rv.short_interval = short_interval;
     rv.token.u.type = BLE_UUID_TYPE_128;
     for (unsigned i = 0; i < 16; ++i)
         rv.token.value[i] = p[16 - i]; // UUID on the wire is network order
@@ -100,10 +106,11 @@ static void reverse_event(struct ble_gap_event *event) {
                 continue;
             if (ble_gap_disc_cancel())
                 break;
-            // 8.75 ms with a full event budget. This is negotiable.
+            // 8.75 ms for existing senders, 7.5 ms only by RB01 request.
+            unsigned interval = rv.short_interval ? 6 : 7;
             const struct ble_gap_conn_params params = {
-                .scan_itvl = 32, .scan_window = 32, .itvl_min = 7, .itvl_max = 7,
-                .supervision_timeout = 400, .min_ce_len = 14, .max_ce_len = 14};
+                .scan_itvl = 32, .scan_window = 32, .itvl_min = interval, .itvl_max = interval,
+                .supervision_timeout = 400, .min_ce_len = 2 * interval, .max_ce_len = 2 * interval};
             rv.phase = CONNECTING;
             if (ble_gap_connect(addr_type, &event->disc.addr, 3000, &params, gap_event, NULL))
                 rv.phase = SEARCH;

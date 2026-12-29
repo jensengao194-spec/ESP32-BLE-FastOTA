@@ -63,6 +63,18 @@ class ArchiveTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     verify.verify(files)
 
+    def test_xmcd_cannot_be_relabelled(self):
+        source = example_files()
+        for field, val in (("profile", package.BULK_PROFILE), ("requires_jedec", "464016"),
+                           ("project", package.BULK_PRODUCT)):
+            files = dict(source)
+            meta = json.loads(files["factory/layout.json"])
+            meta[field] = val
+            files["factory/layout.json"] = json.dumps(meta).encode()
+            update_checksums(files)
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                verify.verify(files)
+
     def test_zip_and_duplicate_members(self):
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "test.zip"

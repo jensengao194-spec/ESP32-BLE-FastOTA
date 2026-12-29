@@ -18,6 +18,11 @@ size_t test_hash_bytes;
 static unsigned running, boot, used, begins, writes, aborts, ends, selections, restarts, notifications;
 static unsigned programmed, erased, grouped_edges;
 static bool prepared;
+#ifdef CONFIG_FASTOTA_RV_BULK
+uint32_t test_flash_id = 0x464016;
+#endif
+static bool bulk_image;
+static unsigned bulk_reads;
 static bool mapped, sparse, open_handle, in_callback, busy, no_buffer;
 static enum {
     OK, BAD_BEGIN, BAD_WRITE, CORRUPT_WRITE, BAD_READ, BAD_END, BAD_LENGTH, BAD_BOOT, BAD_READBACK,
@@ -65,6 +70,9 @@ int ble_gatts_add_svcs(const struct ble_gatt_svc_def *svc) {
     check_uuid(chars[9].uuid, 15);
 #ifdef CONFIG_FASTOTA_SIGNED_ENTRY
     check_uuid(chars[10].uuid, 16);
+    assert(!chars[11].uuid);
+#elif defined(CONFIG_FASTOTA_RV_BULK)
+    check_uuid(chars[10].uuid, 17);
     assert(!chars[11].uuid);
 #else
     assert(!chars[10].uuid);
@@ -317,6 +325,13 @@ int esp_ota_end(esp_ota_handle_t h) {
     assert(!in_callback && open_handle && h == begins);
     ++ends;
     open_handle = false;
+    if (bulk_image && flash[23]) {
+        uint8_t actual[32];
+        assert(used >= 32);
+        sha(flash, used - 32, actual);
+        if (memcmp(actual, flash + used - 32, 32))
+            return ESP_ERR_OTA_VALIDATE_FAILED;
+    }
     if (fault == DROP_END)
         disconnect();
     return fault == BAD_END ? ESP_ERR_OTA_VALIDATE_FAILED : ESP_OK;
@@ -355,6 +370,7 @@ int esp_partition_read(const esp_partition_t *p, size_t off, void *data, size_t 
         disconnect();
     if (fault == BAD_READ)
         return ESP_FAIL;
+    if (bulk_image) bulk_reads += n;
     memcpy(data, flash + off, n);
     return 0;
 }
@@ -365,6 +381,10 @@ int esp_image_get_metadata(const esp_partition_pos_t *pos, esp_image_metadata_t 
     }
     assert(pos->offset == slots[1 - running].address && pos->size == SIZE);
     meta->image_len = used - (fault == BAD_LENGTH);
+    if (bulk_image) {
+        meta->image.hash_appended = flash[23];
+        memcpy(meta->image_digest, flash + used - 32, 32);
+    }
     return ESP_OK;
 }
 int esp_ota_set_boot_partition(const esp_partition_t *p) {
@@ -1047,6 +1067,7 @@ static void vector_transfer(unsigned total, unsigned payload, char **argv) {
     memcpy(first.data + 5, digest, 15);
     memcpy(second.data + 1, digest + 15, 17);
     bool pe = !strncmp(argv[8], "PE01", 4);
+    bulk_image = !strncmp(argv[8], "PE01 bulk ", 10);
     bool blank = !strcmp(argv[8], "PE01 blank");
     if (pe) {
         assert(end < SIZE);
@@ -1100,7 +1121,7 @@ static void vector_transfer(unsigned total, unsigned payload, char **argv) {
 #ifdef CONFIG_FASTOTA_PREERASE_ALL
         assert(erased == (blank ? 0 : end));
 #else
-        assert(erased == (blank ? 0 : early && rounds > 1 ? end : 65536));
+        assert(erased == (blank || bulk_image ? 0 : early && rounds > 1 ? end : 65536));
 #endif
     }
     uint8_t state[20], ignored[32];
@@ -1130,6 +1151,17 @@ static void vector_transfer(unsigned total, unsigned payload, char **argv) {
         assert(state[1] == FASTOTA_RECEIVE && u32(state + 4) <= sent && u32(state + 4) >= ack);
         ack = u32(state + 4);
         if (ack == len) {
+            if (bulk_image) {
+                assert(bulk_reads >= total - 8192 && bulk_reads < total);
+                if (!strcmp(argv[8], "PE01 bulk damaged")) flash[640] ^= 1;
+                if (!strcmp(argv[8], "PE01 bulk swapped")) {
+                    flash[640] ^= 1;
+                    sha(flash, total - 32, flash + total - 32);
+                }
+                if (!strcmp(argv[8], "PE01 bulk read fault")) fault = BAD_READ;
+                if (!strcmp(argv[8], "PE01 bulk canceled")) fault = DROP_READ;
+                if (!strcmp(argv[8], "PE01 bulk header")) flash[23] = 0;
+            }
             assert(!command(3));
         } else if (sent < len && sent - ack < 16 * payload) {
             unsigned n = len - sent < payload ? len - sent : payload;
@@ -1152,6 +1184,10 @@ static void vector_transfer(unsigned total, unsigned payload, char **argv) {
     } else {
         assert(state[1] == FASTOTA_READY && boot != running && selections == 1);
         assert(!memcmp(flash, image, total));
+        if (bulk_image) {
+            assert(ends == 1);
+            assert(getenv("TEST_DEBUGGER") ? bulk_reads > total : bulk_reads == total);
+        }
         if (pe) assert(erased == (blank ? 0 : end) && flash[end] == 0x56);
         if (clear_tail) assert(grouped_edges == 2);
         if (busy_tail) assert(!grouped_edges && flash[131071] == 0xa5);
@@ -1183,13 +1219,20 @@ int main(int argc, char **argv) {
     image[29] = 1;
     memcpy(image + 32, "\x32\x54\xcd\xab", 4);
     memcpy(image + 48, TEST_VERSION, sizeof TEST_VERSION);
-    memcpy(image + 80, "fastota_demo", sizeof "fastota_demo");
+    memcpy(image + 80, EXPECT_PRODUCT, sizeof EXPECT_PRODUCT);
 #ifdef CONFIG_FASTOTA_SIGNED_ENTRY
     if (getenv("SG_CASE")) {
         signed_case(getenv("SG_CASE"));
         printf("PASS SG01 %s\n", getenv("SG_CASE"));
         return 0;
     }
+#endif
+#ifdef CONFIG_FASTOTA_RV_BULK
+    test_flash_id = 0;
+    assert(!fastota_start());
+    test_flash_id = 0x204016;
+    assert(!fastota_start());
+    test_flash_id = 0x464016;
 #endif
     ++otadata.size;
     assert(!fastota_start());
@@ -1203,6 +1246,15 @@ int main(int argc, char **argv) {
     host_step(NULL);
     connect_peer();
     check_status(FASTOTA_IDLE, 0);
+#ifdef CONFIG_FASTOTA_RV_BULK
+    struct os_mbuf rb = {0};
+    assert(!access_chr(10, CONN, &rb) && rb.len == 99);
+    assert(!memcmp(rb.data, "RB01", 4) && rb.data[4] == 1 && rb.data[23] == EXPECT_BOARD);
+    assert(!memcmp(rb.data + 24, "FT01", 4) && !memcmp(rb.data + 34, EXPECT_PRODUCT, sizeof EXPECT_PRODUCT));
+    for (unsigned i = 34 + sizeof EXPECT_PRODUCT; i < 66; i++) assert(!rb.data[i]);
+    assert(rb.data[66] == 1);
+    for (unsigned i = 67; i < rb.len; i++) assert(rb.data[i] == 0xab);
+#endif
     if (payload == 240) {
         failures();
         uint8_t wrong[120];

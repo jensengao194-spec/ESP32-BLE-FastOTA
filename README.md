@@ -2,7 +2,7 @@
 
 **English** · [简体中文](README.zh-CN.md) · [日本語](README.ja.md) · [Español](README.es.md) · [Deutsch](README.de.md)
 
-[Download](https://github.com/jensengao194-spec/ESP32-BLE-FastOTA/releases/latest) · [Install & enter the FBL](docs/installation.md) · [Benchmarks](docs/benchmarks.md) · [Protocol](docs/protocol.md) · [License](LICENSE)
+[Download](https://github.com/jensengao194-spec/ESP32-BLE-FastOTA/releases/latest) · [Install & enter the FBL](docs/installation.md) · [Benchmarks](docs/benchmarks.md) · [Protocol](docs/protocol.md) · [AI guide](README.ai.md) · [License](LICENSE)
 
 Install FastOTA once over USB. After that, a computer or phone can send a complete ESP32-C3 application over Bluetooth LE. Choose one `.bin` file and leave **Auto** on. The sender compresses it when useful, and the board writes and verifies the inactive slot before switching. No Wi-Fi is needed.
 
@@ -10,26 +10,13 @@ Install FastOTA once over USB. After that, a computer or phone can send a comple
 
 **A/B updates** keep the running app intact while the device writes and verifies the other slot. With rollback enabled, the new app must pass its first-boot checks before it becomes permanent.
 
-<details>
-<summary><strong>Integrate with an AI coding assistant · Copy this prompt</strong></summary>
+**Integrate FastOTA** · [AI setup guide](README.ai.md) · [Small ESP-IDF source kit](https://github.com/jensengao194-spec/ESP32-BLE-FastOTA/releases/download/v1.3.0-rc.1/FastOTA-ESP-IDF.zip) · [C API](firmware/components/fastota/include/fastota.h)
 
-```text
-Integrate https://github.com/jensengao194-spec/ESP32-BLE-FastOTA into this ESP-IDF project.
-Check the target, IDF version, flash capacity, partition table and security settings first.
-Use firmware/components/fastota and firmware/main/main.c as the integration example.
-Preserve existing data, signatures and hardware controls. Reuse compatible ota_0, ota_1
-and otadata partitions. If the layout is incompatible, explain the migration before changing it.
-Enable rollback. Confirm the trial image only after real application health checks pass.
-Add a trusted fastota_enter_fbl() entry with outputs safe. Keep physical update approval.
-Build locally and report the changes, build result and how to test rollback and disconnection.
-Do not flash hardware or publish anything.
-```
+> Integrate BLE A/B OTA using https://github.com/jensengao194-spec/ESP32-BLE-FastOTA/blob/main/README.ai.md. Preserve the existing partitions, data and physical approval. Build and test offline, then report slot headroom and the board test steps.
 
-[Component](firmware/components/fastota) · [Entry points](firmware/components/fastota/include/fastota.h) · [Installation](docs/installation.md)
+**[1.3 Android acceleration preview](https://github.com/jensengao194-spec/ESP32-BLE-FastOTA/releases/tag/v1.3.0-rc.1)** includes the matching APK and a separate `fastota_xmcd` app. Use only on qualified 4 MiB XMC-D boards (JEDEC `46 40 16`) with the bundled bootloader. Use the [stable release](https://github.com/jensengao194-spec/ESP32-BLE-FastOTA/releases/latest) for other boards.
 
-</details>
-
-**Optimized bench build** · All five Android runs of the 1.99 MB full update took under 12 seconds from BEGIN to READY. Timing excludes connection and reboot. The downloadable release uses a different receiver.
+**Optimized bench build** · All five Android runs of the 1.99 MB full update took under 12 seconds from BEGIN to READY. Timing excludes connection and reboot. These timings come from the bench build. The public preview still needs a hardware rerun.
 
 [How we tested](docs/benchmarks.md#android-and-macos-full-updates) · [All 10 runs](bench/results/ble-full-android-macos.csv) · [Earlier comparison](docs/images/ble-ota-benchmark.png)
 

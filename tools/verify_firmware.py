@@ -9,16 +9,19 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "clients" / "desktop"))
 from fastota.image import decode_xz
-from package_firmware import IDF_NOTICES, check_app, layout, require, table_check
+from package_firmware import BULK_PRODUCT, BULK_PROFILE, IDF_NOTICES, check_app, layout, require, table_check
 
 
 def verify(files):
     meta = json.loads(files["factory/layout.json"])
     require(isinstance(meta, dict), "Bad layout")
     profile = meta.get("profile")
-    require(profile in ("embedded", "minimal", "fbl"), "Unknown profile")
+    require(profile in ("embedded", "minimal", "fbl", BULK_PROFILE), "Unknown profile")
     standalone = profile == "fbl"
     name = "fastota_app" if standalone else "fastota_demo"
+    if profile == BULK_PROFILE:
+        name = BULK_PRODUCT
+        require(b"JEDEC 46 40 16" in files["READ-ME-FIRST.txt"], "Missing XMC-D warning")
     capacity = layout(standalone)[2][-1]
     offsets = {"bootloader.bin": 0, "partition-table.bin": 0x8000, name + ".bin": 0x10000,
                "ota_data_initial.bin": 0x3f0000}
@@ -27,6 +30,8 @@ def verify(files):
     expected = {"profile": profile, "chip": "esp32c3", "project": name,
                 "flash_bytes": 0x400000, "slot_bytes": capacity,
                 "offsets": {key: hex(value) for key, value in offsets.items()}}
+    if profile == BULK_PROFILE:
+        expected["requires_jedec"] = "464016"
     require(meta == expected, "Layout does not match profile")
     members = {"factory/" + path for path in offsets}
     members.update({"factory/flash_args", "factory/layout.json", "ota/" + name + ".bin",
@@ -47,6 +52,7 @@ def verify(files):
     if standalone:
         check_app(files["factory/fastota_fbl.bin"], "fastota_fbl", 0x60000)
     image = check_app(files["ota/" + name + ".bin"], name, capacity)
+    require(image.version.endswith("-rv-xmcd") == (profile == BULK_PROFILE), "Wrong firmware version")
     require(image.data == files["factory/" + name + ".bin"], "Factory and OTA applications differ")
     if profile != "minimal":
         side = files["ota/" + name + ".fxz"]

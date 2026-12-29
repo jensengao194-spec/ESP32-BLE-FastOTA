@@ -18,6 +18,12 @@ FBL 是负责蓝牙升级的固件加载程序。ESP32-C3 仍由 ROM 和 ESP-IDF
 
 内嵌版所有后续应用都要保留升级入口。minimal 支持 RAW、ZL01、DP01、DP02，删去 XZ01 和 RV01。它和 embedded 可以互相更新，重启后以新版本能力为准。独立模式仅通过蓝牙更新业务应用，禁止把加载器本身当应用发送。不能用普通 OTA 改分区布局。
 
+## XMC-D 加速预发布版
+
+[RB01 预发布版](https://github.com/jensengao194-spec/ESP32-BLE-FastOTA/releases/tag/v1.3.0-rc.1)沿用内嵌版 A/B 布局，项目名单独设为 `fastota_xmcd`。仅在已验证的 4 MiB XMC-D 上用 `FastOTA-C3-rv-bulk-xmc-d.zip`。**写入前**确认 JEDEC 为 `46 40 16`，并核实 Flash 修订版和挂起支持。板子印有 Super Mini 不足以判断兼容。接收端会再次检查 ID，但 Flash 驱动在此之前已经初始化。不能确认时请用通用版。
+
+首次安装按下方步骤用同包的 `factory/` 有线刷入。以后选 `ota/fastota_xmcd.bin`，开启自动压缩。[配套安卓客户端](../clients/android/README.md#rb01)可在 XZ01 整包上尝试回连，取消勾选后使用直连。Mac 极速模式保留 RV01。参见[构建与测试](../README.ai.md#build-and-test)。
+
 ## 首次有线安装
 
 可先在源码根目录执行 `python3 tools/verify_firmware.py FastOTA-C3-embedded.zip`，按实际包名修改参数。工具离线检查烧录地址、分区、应用身份、校验值、解压结果和文件清单。它不能单独证明下载来源。

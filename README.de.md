@@ -2,7 +2,7 @@
 
 [English](README.md) · [简体中文](README.zh-CN.md) · [日本語](README.ja.md) · [Español](README.es.md) · **Deutsch**
 
-[Downloads](https://github.com/jensengao194-spec/ESP32-BLE-FastOTA/releases/latest) · [Installation und FBL-Start](docs/installation.md) · [Messungen](docs/benchmarks.md) · [Protokoll](docs/protocol.md)
+[Downloads](https://github.com/jensengao194-spec/ESP32-BLE-FastOTA/releases/latest) · [Installation und FBL-Start](docs/installation.md) · [Messungen](docs/benchmarks.md) · [Protokoll](docs/protocol.md) · [KI-Anleitung](README.ai.md) · [RB01 · XMC-D](https://github.com/jensengao194-spec/ESP32-BLE-FastOTA/releases/tag/v1.3.0-rc.1)
 
 FastOTA wird einmal per USB installiert. Danach kannst du deinen ESP32-C3 per Bluetooth vom Computer oder Smartphone aus aktualisieren. Wähle eine einzige Anwendungsdatei mit der Endung `.bin` und lass die automatische Komprimierung eingeschaltet. Das Board schreibt in die inaktive Partition und wechselt erst nach erfolgreicher Prüfung. WLAN ist nicht erforderlich.
 

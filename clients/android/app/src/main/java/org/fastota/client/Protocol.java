@@ -6,6 +6,8 @@ import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.ArrayDeque;
 import java.util.Arrays;
+import java.util.UUID;
+import java.nio.ByteBuffer;
 import java.util.zip.CRC32;
 import java.util.zip.DataFormatException;
 import java.util.zip.Deflater;
@@ -306,6 +308,66 @@ final class Protocol {
             payload=u16(p,16); slot=p[18]&255;
             require(state<=ERROR && slot<=1 && capacity>0 && ack<=total &&
                     (state!=RECEIVE || (window>0 && payload>0)),Fault.STATUS);
+        }
+    }
+
+    static UUID serviceId(int id) {
+        if (id<0 || id>65535) throw new IllegalArgumentException();
+        return new UUID(0xfbb1000029dc4d46L | ((long)id<<32),0xb1f46c527632b45dL);
+    }
+
+    /** RB01 is versioned separately from the normal 20-byte status. */
+    static final class BulkInfo {
+        final Status status;
+        final String product;
+        final byte[] base;
+        final int interval,tx,rx,dle;
+        BulkInfo(byte[] p) {
+            require(p!=null && (p.length==67 || p.length==99) &&
+                    ascii(p,0,4).equals("RB01") && ascii(p,24,4).equals("FT01") &&
+                    p[66]==(p.length==99?1:0),Fault.STATUS);
+            status=new Status(Arrays.copyOfRange(p,4,24));
+            interval=u16(p,28); tx=p[30]&255; rx=p[31]&255; dle=u16(p,32);
+            product=field(p,34);
+            require(product.matches("[ -~]+"),Fault.PRODUCT);
+            for (int i=34+product.length();i<66;i++) require(p[i]==0,Fault.PRODUCT);
+            base=p[66]==1?Arrays.copyOfRange(p,67,99):null;
+        }
+        boolean ready() { return status.state==IDLE && status.error==0; }
+        boolean sameTarget(BulkInfo b) {
+            return ready() && b.ready() && status.slot==b.status.slot && status.capacity==b.status.capacity
+                    && product.equals(b.product) && Arrays.equals(base,b.base);
+        }
+    }
+
+    /** One random service per attempt. The original link can close before or after subscription. */
+    static final class Handoff {
+        private boolean sent,acknowledged,disconnected,subscribed,attached;
+        byte[] request(UUID id) {
+            require(!sent,Fault.STATUS);
+            sent=true;
+            return ByteBuffer.allocate(18).put((byte)9).putLong(id.getMostSignificantBits())
+                    .putLong(id.getLeastSignificantBits()).put((byte)6).array();
+        }
+        boolean requested() { return sent; }
+        void confirm() {
+            require(sent && !acknowledged,Fault.STATUS);
+            acknowledged=true;
+        }
+        boolean expectingPeer() { return acknowledged; }
+        void closed() {
+            require(acknowledged && !disconnected,Fault.STATUS);
+            disconnected=true;
+        }
+        boolean subscribe(boolean selected,boolean valid) {
+            if (!acknowledged || !selected || !valid || subscribed) return false;
+            subscribed=true;
+            return true;
+        }
+        boolean attach() {
+            if (!disconnected || !subscribed || attached) return false;
+            attached=true;
+            return true;
         }
     }
 

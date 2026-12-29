@@ -1,6 +1,6 @@
 # FastOTA v1 over BLE
 
-All integers are unsigned little-endian. Base protocol UUIDs have the form `fbb1000N-29dc-4d46-b1f4-6c527632b45d`, where N is a single hex digit. The advertising name defaults to `FastOTA-C3`. Discover by service UUID and select a specific peripheral. No network or pairing is required by the demo.
+Integer fields use unsigned little-endian encoding. UUIDs use `fbb100NN-29dc-4d46-b1f4-6c527632b45d`, with the hex ID padded to two digits. The advertising name defaults to `FastOTA-C3`. Discover by service UUID and select a specific peripheral. No network or pairing is required by the demo.
 
 | N | Purpose | Method |
 |---|---|---|
@@ -16,7 +16,8 @@ All integers are unsigned little-endian. Base protocol UUIDs have the form `fbb1
 | d | Rendezvous notification | Only on the temporary host service |
 | e | Optional XZ | Read ASCII XZ01 |
 | f | Optional erase planning | Read ASCII PE01 |
-| b | Product | Read exact ASCII ESP app project name, no NUL. Required. Embedded profiles use fastota_demo. Dedicated loader expects fastota_app |
+| b | Product | Read exact ASCII ESP app project name, no NUL. Required. Generic embedded uses fastota_demo, dedicated uses fastota_app, RB01 demo uses fastota_xmcd |
+| 11 | Optional RB01 | Read the 67 or 99 byte capability snapshot below |
 
 Subscribe to Status and await subscription, then read Status and capabilities before starting. Status is 20 bytes. Bytes 0–3 are protocol version (1), state, error, window in packets. Bytes 4–7 are cumulative acknowledged wire bytes, 8–11 total wire length, 12–15 capacity of a single application slot (default 0x1f0000), 16–17 maximum data payload excluding its prefix. Byte 18 is the running slot 0 or 1. Byte 19 is 0xc3. Validate product, capacity, chip and digest. Never assume a fixed capacity. States are IDLE 0, HEADER 1, CONFIRM 2, PREPARE 3, RECEIVE 4, VERIFY 5, READY 6 and ERROR 7. Errors 1 through 8 indicate protocol, length, cancelled/disconnected, flash, SHA-256, invalid image, resources and boot selection.
 
@@ -78,13 +79,13 @@ or 24 ms without a packet, whichever comes first. Other FT01 transfers use
 4 KiB, 40 ms or 12 ms idle. The host task evaluates these thresholds on its
 next poll. Explicit status reads, retries, state changes and the final credit
 remain available without waiting for a batch. Minimal builds keep the old
-notification schedule. The complete flash reread and both IDF checks remain
-at the end of the transfer.
+notification schedule. Generic builds finish with a full flash reread and IDF checks.
+The optional RB01 receiver overlaps readback with reception as described below.
 
 ## PE01 erase planning
 
 Read characteristic `fbb1000f-29dc-4d46-b1f4-6c527632b45d` on the connection used for BEGIN.
-Only if its value is exactly `PE01`, the target is at least 65536 bytes, the encoding is ZL01 or XZ01, and one acknowledged write can carry 134 bytes, the sender may append `target_size:u32, target[0:112]` to the second control command. The size excludes compression framing. This extension does not change the wire length, SHA-256, DATA or ACK offsets. Otherwise keep the original 18 bytes. Older clients continue to work. PE01 requires a receiver built with the XZ feature.
+If `PE01` was read directly or negotiated via RB01, the target is at least 65536 bytes, the encoding is ZL01 or XZ01, and one acknowledged write can carry 134 bytes, the sender may append `target_size:u32, target[0:112]` to the second control command. The size excludes compression framing. This extension does not change the wire length, SHA-256, DATA or ACK offsets. Otherwise keep the original 18 bytes. Older clients continue to work. PE01 requires a receiver built with the XZ feature.
 
 The receiver checks the preview and slot capacity before asking for physical confirmation. By default, after approval, PREPARE checks the first 64 KiB of the inactive application slot and erases it if dirty. During reception the poll task prepares the next block when at most 32 KiB of prepared space remains. With FT2 and qualified flash auto-suspend, XZ01 can instead prepare a block at up to 160 KiB remaining after the first 64 KiB has been written, if the decoder has no pending output and at most 2 KiB of input is queued. Each decoder slice is bounded to 32 KiB. An all-FF range needs no further erase. The last range rounds up to a sector. XZ may group a dense tail into one 64 KiB operation if every extra sector is blank and within the slot. Flash operations serialize, and BLE buffering depends on controller capacity and flash suspend support. The write path refuses to pass the prepared boundary. The actual decoded size and header must match the preview before the first program operation. Final image validation and selection are unchanged.
 
@@ -106,9 +107,28 @@ A prepared .fxz sidecar contains ASCII XZ01, SHA-256 of the complete target (32 
 
 Read characteristic `fbb1000c-29dc-4d46-b1f4-6c527632b45d` and require ASCII RV01. While the selected peripheral is IDLE and subscribed, the client publishes a fresh random 128-bit service UUID with a single Notify characteristic `fbb1000d-29dc-4d46-b1f4-6c527632b45d`. Advertise that service and write Control 09 followed by the 16 bytes of its UUID in network order. After the write response the board closes the first link, scans for this UUID, connects and subscribes. The host reattaches to the same identified board, re-discovers all characteristics and starts from IDLE. GATT roles stay unchanged. The board reverts to ordinary advertising after a failed rendezvous. The rendezvous is for routing, not authentication. Physical approval is still required.
 
+## RB01 Android preview
+
+The read-only characteristic `fbb10011-29dc-4d46-b1f4-6c527632b45d` is optional. Subscribe to Status first. A valid RB01 snapshot advertises RV01, FT01, ZL01, DP02, XZ01 and PE01. Without RB01, use the individual capability reads and never append the interval byte.
+
+| Offset | Contents |
+|---:|---|
+| 0 | Four ASCII bytes `RB01` |
+| 4 | The original 20-byte Status, including the C3 marker |
+| 24 | The original 10-byte FT01 link report |
+| 34 | Product name, 1–31 printable ASCII bytes padded with NULs to 32 bytes |
+| 66 | 0 for no base, 1 for the following 32-byte base digest |
+| 67 | Optional embedded ESP digest as in DP01. Total length must be 67 or 99 bytes |
+
+For a selected IDLE board the Android sender can use the RV01 procedure with an 18-byte control write, `09 || random UUID in network order || 06`. The last byte requests an initial 7.5 ms interval. An ordinary 17-byte RV01 request still uses 8.75 ms. Require a successful switch response, closure of the first GATT, and a valid notification subscription from the selected peer on the random service. The last two events may arrive in either order. Re-read RB01 before BEGIN. Reject a changed product, slot, capacity, base or busy receiver. If the phone cannot advertise, direct mode is available before requesting the switch. Once the write has been attempted, resolve a failed handoff by reconnecting from scratch.
+
+Only a reverse XZ01 full transfer with FT01, at least 512 KiB **on the wire**, ATT MTU 498, RX DLE 251 and 2M in both directions can request the longer events. The C3 checks each negotiated interval before requesting the next one (15, 25, 32.5 and 31.25 ms). It stops advancing after a timeout or repeated rejection. It requests 7.5 ms for the last 40 KiB or sustained rates below 85 kB/s while the writer has room. These requests never gate data or change ACK semantics.
+
+Separately, an approved PE01 full XZ01 image of at least 512 KiB **uncompressed**, with an appended hash and a mapped, unencrypted target with 4 KiB sectors, can start receiving before the first erase. Writes stay behind the erase boundary. Each chunk is compared with flash. A second SHA-256 reads the partition behind the writer and finishes in VERIFY. A debugger or unavailable secondary hash context triggers the full final reread. IDF validation, exact length, appended digest comparison and boot selection still follow. The decoder tries a 32 KiB hot dictionary and falls back to 16 KiB.
+
 ## Optional SG01 handoff
 
-[Provisioning and operating limits](signed-entry.md). Only locally provisioned embedded builds add the acknowledged read/write characteristic `fbb10010-29dc-4d46-b1f4-6c527632b45d`. Standard builds omit it. In listener mode regular CONTROL and DATA writes are rejected.
+[Provisioning and operating limits](https://github.com/jensengao194-spec/ESP32-BLE-FastOTA/blob/main/docs/signed-entry.md). Only locally provisioned embedded builds add the acknowledged read/write characteristic `fbb10010-29dc-4d46-b1f4-6c527632b45d`. Standard builds omit it. In listener mode regular CONTROL and DATA writes are rejected.
 
 1. Read `SG01` plus a 16-byte random challenge generated on connection. Check the selected device ID, project, active slot and capacity.
 2. Sign the exact 52 bytes `SG01 || challenge || SHA256(app.bin)` with ECDSA P-256 and SHA-256. Send `SHA256(app.bin) || r || s` with 32-byte big-endian r and s. Each of six acknowledged writes has a one-byte index (0 through 5) and 16 bytes of this 96-byte payload. Complete the sequence within five seconds on the same connection. An ATT response acknowledges a fragment only.

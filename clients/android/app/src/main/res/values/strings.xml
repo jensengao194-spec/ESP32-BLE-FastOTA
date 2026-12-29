@@ -6,6 +6,10 @@
     <string name="scanning">Scanning…</string>
     <string name="stop">Stop</string>
     <string name="disconnect">Disconnect</string>
+    <string name="reverse">Try a faster BLE link (RB01)</string>
+    <string name="handoff">Waiting for the selected board to reconnect…</string>
+    <string name="before_start">Canceled before the update began.</string>
+    <string name="handoff_error">BLE role switch failed. Reconnect and uncheck RB01 to try a direct update.</string>
     <string name="connecting">Connecting and reading capabilities…</string>
     <string name="no_device">No FastOTA board found. Check power and advertising, then scan again.</string>
     <string name="unsupported">Bluetooth LE is unavailable on this device.</string>
