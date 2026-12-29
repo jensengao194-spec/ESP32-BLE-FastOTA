@@ -18,7 +18,7 @@
 
 ## Build and test
 
-The [small source kit](https://github.com/jensengao194-spec/ESP32-BLE-FastOTA/releases/download/v1.3.0-rc.1/FastOTA-ESP-IDF.zip) includes the receiver, example, command-line sender and offline tests. Extract it or use a shallow checkout. Run from its root after activating ESP-IDF v6.0.2. Host sanitizer tests use a POSIX shell, Clang or GCC, zlib and, on Linux, OpenSSL development headers. The optional SG01 tests use Python `cryptography`.
+The [small source kit](https://github.com/jensengao194-spec/ESP32-BLE-FastOTA/releases/download/v1.3.0-rc.4/FastOTA-ESP-IDF.zip) includes the receiver, example, command-line sender and offline tests. Extract it or use a shallow checkout. Run from its root after activating ESP-IDF v6.0.2. Host sanitizer tests use a POSIX shell, Clang or GCC, zlib and, on Linux, OpenSSL development headers. The optional SG01 tests use Python `cryptography`.
 
 以下命令只在本地构建和模拟。先激活 ESP-IDF v6.0.2 环境，进入解压后的源码根目录。最后一条使用模拟设备，无需连接开发板。
 
@@ -47,6 +47,12 @@ python3 tools/package_firmware.py --rv-bulk
 python3 tools/verify_firmware.py dist/FastOTA-C3-rv-bulk-xmc-d.zip
 TEST_RV_BULK=1 sh tests/receiver/run.sh build/rv-bulk-xmc-d/embedded/fastota_xmcd.bin
 ```
+
+### Android BF01 and TX18
+
+RC4 preselects channels on the initial connection and checks the actual connection interval. Leave the controller power at its default unless the target setup is qualified for +18 dBm. To reproduce the TX18 profile in a separate output directory, use the [TX18 build commands](https://github.com/jensengao194-spec/ESP32-BLE-FastOTA/blob/v1.3.0-rc.4/docs/installation.md#bf01-tx18). The same [Android APK](https://github.com/jensengao194-spec/ESP32-BLE-FastOTA/releases/download/v1.3.0-rc.4/FastOTA-Android-1.3.0-rc.4-debug.apk) supports either power profile.
+
+保持默认功率即可使用 BF01。仅在确定硬件和使用环境允许时启用 [TX18](https://github.com/jensengao194-spec/ESP32-BLE-FastOTA/blob/v1.3.0-rc.4/docs/installation.zh-CN.md#bf01-tx18)。记录固件和传输字节数，将预热与首次使用分组。用原固件字节数除以 BEGIN 到 READY 毫秒数报告有效 kB/s，用压缩字节数除以数据段毫秒数报告蓝牙速度。报告平均值、最快单次和总次数。
 
 ## 实板操作与验收
 

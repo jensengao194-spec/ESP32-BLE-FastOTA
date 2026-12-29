@@ -120,8 +120,16 @@ if os.getenv("TEST_RV_BULK") == "1":
     full = bytes(body) + hashlib.sha256(body).digest()
     compressed = xz(full)
     for case, error in [("valid", 0), ("damaged", 6), ("swapped", 5), ("read fault", 4),
-                        ("canceled", 3), ("header", 5)]:
+                        ("canceled", 3), ("header", 5), ("bad write", 4), ("drop write", 3),
+                        ("corrupt write", 4), ("short", 6), ("IDF reject", 6)]:
         run("PE01 bulk " + case, full, compressed, expected=error)
+    run("PE01 bulk legacy finish", full, compressed, mode=0x8a, expected=2)
+    for case, error in [("paired", 0), ("late finish", 0), ("truncated", 2), ("wrong tail", 2),
+                        ("wrong board", 6), ("below threshold", 2), ("early finish", 2),
+                        ("duplicate finish", 1), ("cancel finish", 3), ("disconnect finish", 3),
+                        ("bad write", 4), ("corrupt write", 4), ("IDF reject", 6)]:
+        run("PE01 bulk " + case, full, compressed, mode=0x8b, expected=error)
+    run("PE01 bulk paired corrupt tail", full, compressed[:-1] + b"!", mode=0x8b, expected=-1)
     os.environ["TEST_DEBUGGER"] = "1"
     run("PE01 bulk debugger", full, compressed)
     run("PE01 bulk damaged", full, compressed, expected=5)

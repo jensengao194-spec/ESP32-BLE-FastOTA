@@ -20,9 +20,19 @@ FBL 是负责蓝牙升级的固件加载程序。ESP32-C3 仍由 ROM 和 ESP-IDF
 
 ## XMC-D 加速预发布版
 
-[RB01 预发布版](https://github.com/jensengao194-spec/ESP32-BLE-FastOTA/releases/tag/v1.3.0-rc.1)沿用内嵌版 A/B 布局，项目名单独设为 `fastota_xmcd`。仅在已验证的 4 MiB XMC-D 上用 `FastOTA-C3-rv-bulk-xmc-d.zip`。**写入前**确认 JEDEC 为 `46 40 16`，并核实 Flash 修订版和挂起支持。板子印有 Super Mini 不足以判断兼容。接收端会再次检查 ID，但 Flash 驱动在此之前已经初始化。不能确认时请用通用版。
+[安卓 RC4 预发布版](https://github.com/jensengao194-spec/ESP32-BLE-FastOTA/releases/tag/v1.3.0-rc.4)沿用内嵌版 A/B 布局，项目名单独设为 `fastota_xmcd`。仅在已验证的 4 MiB XMC-D 上用默认功率包 `FastOTA-C3-XMC-D-rc4-Default.zip`。**写入前**确认 JEDEC 为 `46 40 16`，并核实 Flash 修订版和挂起支持。板子印有 Super Mini 不足以判断兼容。接收端会再次检查 ID，但 Flash 驱动在此之前已经初始化。不能确认时请用通用版。
 
 首次安装按下方步骤用同包的 `factory/` 有线刷入。以后选 `ota/fastota_xmcd.bin`，开启自动压缩。[配套安卓客户端](../clients/android/README.md#rb01)可在 XZ01 整包上尝试回连，取消勾选后使用直连。Mac 极速模式保留 RV01。参见[构建与测试](../README.ai.md#build-and-test)。
+
+### BF01 TX18
+
+常规版沿用控制器默认功率。`FastOTA-C3-XMC-D-rc4-TX18.zip` 实验版仅在 BF01 反向连接上请求 +18 dBm。请先核实板卡规格、天线增益、供电和当地射频限制。两个版本放在不同目录，使用相同的安卓 APK。
+
+```bash
+python3 tools/build_firmware.py embedded --xmc-d --rv-bulk --rv-tx18
+python3 tools/package_firmware.py --rv-bulk --build-root build/tx18 --output dist/tx18
+python3 tools/verify_firmware.py dist/tx18/FastOTA-C3-rv-bulk-xmc-d.zip
+```
 
 ## 首次有线安装
 

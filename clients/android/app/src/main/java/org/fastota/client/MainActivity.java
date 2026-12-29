@@ -246,6 +246,13 @@ public final class MainActivity extends Activity implements BleSession.Listener 
         String[] required=Build.VERSION.SDK_INT>=31
                 ? new String[]{Manifest.permission.BLUETOOTH_SCAN,Manifest.permission.BLUETOOTH_CONNECT}
                 : new String[]{Manifest.permission.ACCESS_FINE_LOCATION};
+        boolean optional=Build.VERSION.SDK_INT>=31 && useReverse.isChecked() &&
+                checkSelfPermission(Manifest.permission.BLUETOOTH_ADVERTISE)!=PackageManager.PERMISSION_GRANTED;
+        if (optional) {
+            requestPermissions(new String[]{Manifest.permission.BLUETOOTH_SCAN,
+                    Manifest.permission.BLUETOOTH_CONNECT,Manifest.permission.BLUETOOTH_ADVERTISE},PERMISSIONS);
+            return;
+        }
         for (String p:required) if (checkSelfPermission(p)!=PackageManager.PERMISSION_GRANTED) {
             requestPermissions(required,PERMISSIONS); return;
         }
@@ -317,7 +324,10 @@ public final class MainActivity extends Activity implements BleSession.Listener 
             return;
         }
         if (request!=PERMISSIONS) return;
-        if (grants.length>0 && Arrays.stream(grants).allMatch(g->g==PackageManager.PERMISSION_GRANTED))
+        if (Build.VERSION.SDK_INT>=31 &&
+                checkSelfPermission(Manifest.permission.BLUETOOTH_ADVERTISE)!=PackageManager.PERMISSION_GRANTED) useReverse.setChecked(false);
+        int required=Build.VERSION.SDK_INT>=31?2:1;
+        if (grants.length>=required && Arrays.stream(grants,0,required).allMatch(g->g==PackageManager.PERMISSION_GRANTED))
             deviceAction();
         else {
             showSettings=true;
@@ -441,9 +451,18 @@ public final class MainActivity extends Activity implements BleSession.Listener 
             case DELTA -> getString(R.string.mode_delta);
         };
     }
+    @Override public void linkPrepared() {
+        if (session!=null && session.phase==AVAILABLE) render();
+    }
     @Override public void changed() {
         if (session.phase==SENDING && renderedPhase==SENDING) updateProgress(session);
-        else if (session.phase==AVAILABLE) prepare();
+        else if (session.phase==AVAILABLE) {
+            if (useReverse.isChecked() && selection!=Selection.DELTA &&
+                    (Build.VERSION.SDK_INT<31 || checkSelfPermission(Manifest.permission.BLUETOOTH_ADVERTISE)
+                            ==PackageManager.PERMISSION_GRANTED))
+                session.preflight();
+            if (session!=null) prepare();
+        }
         else render();
     }
     @Override public void stopped(int reason,int code) {
@@ -511,7 +530,8 @@ public final class MainActivity extends Activity implements BleSession.Listener 
             case CANCELING -> R.string.canceling;
             default -> R.string.idle;
         };
-        show(useReverse,!active && plan!=null && s!=null && s.canReverse(plan));
+        show(useReverse,!active && (s==null || s.warming() || (plan!=null && s.canReverse(plan))));
+        useReverse.setEnabled(s==null || (!s.warming() && s.phase==AVAILABLE));
         display(hint,description==0?"":getString(description));
         show(progress,active); show(stats,active && s.started>0);
         if (active) updateProgress(s);

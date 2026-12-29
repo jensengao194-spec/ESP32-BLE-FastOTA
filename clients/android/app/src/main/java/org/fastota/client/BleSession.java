@@ -19,6 +19,7 @@ import static org.fastota.client.Protocol.*;
 final class BleSession extends BluetoothGattCallback {
     interface Listener {
         void changed();
+        default void linkPrepared() {}
         void stopped(int message, int code);
     }
     enum Phase { CONNECTING, AVAILABLE, HANDOFF, SUBMITTING, AUTHORIZING, PREPARING, SENDING, CHECKING, SELECTED, CANCELING, RESETTING }
@@ -29,21 +30,29 @@ final class BleSession extends BluetoothGattCallback {
     static final UUID CCC=UUID.fromString("00002902-0000-1000-8000-00805f9b34fb");
     private static final int[] READS={4,11,5,6,9,10,14,15};
     private final Listener listener;
-    private final Handler handler=new Handler(Looper.getMainLooper());
+    // Keep all GATT callbacks serialized with lifecycle events on the main
+    // looper. Async messages can pass a pending UI traversal barrier.
+    private final Handler handler=Build.VERSION.SDK_INT>=28
+            ?Handler.createAsync(Looper.getMainLooper()):new Handler(Looper.getMainLooper());
     private BluetoothGatt gatt;
     private BluetoothGattService service;
     private BluetoothGattCharacteristic control,data,status;
-    private int index, writeType;
+    private int index, writeType, retries;
+    private final Runnable retry=()->safely(this::attach);
     private Op op=Op.NONE;
     private long opSince,deadline,lastProgress,lastPoll,lastRender;
     private Context context;
     private BluetoothDevice peer;
     private BulkInfo original;
+    private RadioHistory history;
+    private String radioKey;
+    private int appliedMap=255;
+    private boolean learn;
     private BulkHandoff handoff;
     private Plan pendingPlan;
     private Image pendingImage;
-    private boolean request2M,disconnecting,inbound;
-    private boolean secondNeeded,headerDone;
+    private boolean request2M,disconnecting,inbound,preparingLink,preparedLink,attempted;
+    private boolean secondNeeded,headerDone,paired;
     private byte[] tail;
     Phase phase=Phase.CONNECTING;
     String product;
@@ -82,6 +91,8 @@ final class BleSession extends BluetoothGattCallback {
         handler.postDelayed(tick,250);
     }
     void close() {
+        preparingLink=false; preparedLink=false;
+        handler.removeCallbacks(retry);
         handler.removeCallbacks(tick);
         if (handoff!=null) handoff.close();
         handoff=null;
@@ -109,7 +120,7 @@ final class BleSession extends BluetoothGattCallback {
                 return;
             }
             safely(BleSession.this::pump);
-            if (gatt!=null) handler.postDelayed(this,250);
+            if (gatt!=null) handler.postDelayed(this,paired && phase==Phase.SENDING?100:250);
         }
     };
     private boolean waiting() {
@@ -126,7 +137,17 @@ final class BleSession extends BluetoothGattCallback {
                 handoff.disconnected();
             });
         } else if (result!=0 || state==BluetoothProfile.STATE_DISCONNECTED) {
-            stop(R.string.disconnected,result);
+            int delay=initialRetryMs(result,retries,state==BluetoothProfile.STATE_DISCONNECTED &&
+                    phase==Phase.CONNECTING && op==Op.CONNECT && flow==null && !inbound && handoff==null);
+            if (delay==0) { stop(R.string.disconnected,result); return; }
+            handler.removeCallbacks(tick);
+            gatt=null;
+            op=Op.NONE;
+            safely(()->{
+                g.close();
+                retries++;
+                check(handler.postDelayed(retry,delay));
+            });
         } else if (state==BluetoothProfile.STATE_CONNECTED && op==Op.CONNECT) safely(()->{
             if (!inbound) g.requestConnectionPriority(BluetoothGatt.CONNECTION_PRIORITY_HIGH);
             if (request2M) try {
@@ -186,6 +207,10 @@ final class BleSession extends BluetoothGattCallback {
         return true;
     }
     private void snapshot(byte[] bytes) {
+        if (inbound && history!=null) {
+            appliedMap=RadioHistory.applied(bytes);
+            bytes=Arrays.copyOf(bytes,bytes.length-1);
+        }
         BulkInfo info=new BulkInfo(bytes);
         if (info.status.state!=IDLE && info.status.state!=ERROR) { stop(R.string.busy,0); return; }
         if (inbound) require(original.sameTarget(info),Fault.STATUS);
@@ -195,8 +220,12 @@ final class BleSession extends BluetoothGattCallback {
         product=info.product; base=info.base;
         capacity=info.status.capacity; slot=info.status.slot;
         op=Op.NONE;
-        if (inbound) submit();
-        else {
+        if (inbound) {
+            preparingLink=false;
+            preparedLink=true;
+            if (pendingPlan!=null) submit();
+            else listener.linkPrepared();
+        } else {
             phase=Phase.AVAILABLE;
             listener.changed();
         }
@@ -272,48 +301,87 @@ final class BleSession extends BluetoothGattCallback {
     boolean canReverse(Plan plan) {
         return original!=null && original.ready() && request2M && plan.mode==XZ01;
     }
-    boolean reverseLinked() { return inbound; }
+    boolean reverseLinked() { return preparedLink; }
+    boolean warming() { return preparingLink || preparedLink; }
+    // Only move the peer-checked handoff earlier. No image bytes,
+    // BEGIN, flash preparation or user approval are implied by this step.
+    void preflight() {
+        if (phase!=Phase.AVAILABLE || op!=Op.NONE || flow!=null || attempted ||
+                original==null || !original.ready() || !request2M) return;
+        safely(this::switchLink);
+    }
     void start(Plan plan,Image image,boolean reverse) {
         if (phase!=Phase.AVAILABLE) return;
         safely(()->{
             flow=new Window(plan.wire,fast);
             pendingPlan=plan;
             pendingImage=image;
-            if (!reverse || !canReverse(plan)) { submit(); return; }
+            if (preparingLink) {
+                phase=Phase.HANDOFF;
+                listener.changed();
+                return; // The pending image is submitted by snapshot().
+            }
+            if (preparedLink || attempted || !reverse || !canReverse(plan)) { submit(); return; }
             phase=Phase.HANDOFF;
             listener.changed();
-            handoff=new BulkHandoff(handler,peer,new BulkHandoff.Listener() {
-                @Override public void advertised(byte[] request) {
-                    safely(()->write(Op.SWITCH,request));
-                }
-                @Override public void attached(int value) {
-                    safely(()->{
-                        check(gatt==null);
-                        inbound=true;
-                        mtu=value;
-                        attach();
-                    });
-                }
-                @Override public void unavailable(boolean requested) {
-                    // Never repeat an uncertain switch or a firmware write.
-                    if (requested || gatt==null) {
-                        stop(phase==Phase.HANDOFF?R.string.handoff_error:R.string.disconnected,0);
-                        return;
-                    }
-                    handoff=null;
-                    safely(BleSession.this::submit);
-                }
-            });
-            handoff.start(context);
+            switchLink();
         });
+    }
+    private void switchLink() {
+        attempted=true;
+        if (service.getCharacteristic(uuid(18))!=null) {
+            // Use a local per-board key. No raw Bluetooth address or firmware is stored.
+            radioKey=UUID.nameUUIDFromBytes((peer.getAddress()+"/"+product)
+                    .getBytes(java.nio.charset.StandardCharsets.UTF_8)).toString();
+            String saved=null;
+            try { saved=context.getSharedPreferences("rf01",Context.MODE_PRIVATE).getString(radioKey,null); }
+            catch (RuntimeException ignored) { /* Optional history. */ }
+            history=new RadioHistory(saved,System.currentTimeMillis());
+        }
+        preparingLink=true;
+        handoff=new BulkHandoff(handler,peer,new BulkHandoff.Listener() {
+            @Override public void advertised(byte[] request) {
+                safely(()->{
+                    boolean warm=service.getCharacteristic(uuid(19))!=null && (pendingPlan==null ||
+                            (pendingPlan.mode==XZ01 && pendingPlan.wire.length>=512*1024));
+                    write(Op.SWITCH,history==null?request:history.request(request,warm));
+                });
+            }
+            @Override public void attached(int value) {
+                safely(()->{
+                    check(gatt==null);
+                    inbound=true;
+                    mtu=value;
+                    attach();
+                });
+            }
+            @Override public void unavailable(boolean requested) {
+                // Never repeat an uncertain switch or a firmware write.
+                if (requested || gatt==null) {
+                    stop(phase==Phase.HANDOFF?R.string.handoff_error:R.string.disconnected,0);
+                    return;
+                }
+                handoff=null;
+                preparingLink=false;
+                if (pendingPlan!=null) safely(BleSession.this::submit);
+                else listener.linkPrepared();
+            }
+        });
+        handoff.start(context);
     }
     private void submit() {
         require(pendingImage.product.equals(product) && pendingImage.raw.length<=capacity,Fault.PRODUCT);
+        learn=preparedLink && history!=null && appliedMap<4 && pendingPlan.mode==XZ01 &&
+                txPhy==2 && rxPhy==2 && dle==251 && mtu>=498;
         tail=finishHeader(pendingImage,pendingPlan.mode,preErase,mtu);
         phase=Phase.SUBMITTING;
         deadline=now()+150000;
         lastPoll=now();
-        write(Op.FIRST,Protocol.start(pendingPlan,pendingImage.hash,fast));
+        byte[] start=Protocol.start(pendingPlan,pendingImage.hash,fast);
+        paired=preparedLink && service.getCharacteristic(uuid(19))!=null &&
+                canPair(fast,pendingPlan.mode,pendingPlan.wire.length,mtu,tail.length);
+        if (paired) write(Op.SECOND,pairedHeader(start,tail));
+        else write(Op.FIRST,start);
         pendingImage=null;
         pendingPlan=null;
         listener.changed();
@@ -395,9 +463,23 @@ final class BleSession extends BluetoothGattCallback {
                 listener.changed();
             }
         }
+        // The queue callback is not a wire-speed measurement. Time the
+        // final durable acknowledgement even if COMMIT was sent earlier.
+        if (paired && phase==Phase.CHECKING && ended==0 && flow.acknowledgeFinish(s)) {
+            ended=now();
+            // If only READY made it through, the sample includes validation.
+            if (s.state==READY) learn=false;
+            listener.changed();
+        }
         if (s.state==READY) {
             require(phase==Phase.CHECKING && committedReady(s,flow.wire.length),Fault.STATUS);
             phase=Phase.SELECTED;
+            if (learn) {
+                String sample=history.record(appliedMap,flow.wire.length,ended-started,System.currentTimeMillis());
+                if (sample!=null) try {
+                    context.getSharedPreferences("rf01",Context.MODE_PRIVATE).edit().putString(radioKey,sample).apply();
+                } catch (RuntimeException ignored) { /* READY is already final. */ }
+            }
             listener.changed();
         }
     }
@@ -414,16 +496,18 @@ final class BleSession extends BluetoothGattCallback {
             return;
         }
         if (!headerDone) return;
-        if (phase==Phase.SENDING && flow.ack==flow.wire.length) {
-            ended=now();
+        if (phase==Phase.SENDING && flow.canCommit(paired)) {
+            if (flow.ack==flow.wire.length) ended=now();
             phase=Phase.CHECKING;
-            deadline=ended+30000;
+            deadline=now()+30000;
             write(Op.COMMIT,new byte[]{3});
             listener.changed();
             return;
         }
-        if (now()-lastPoll>=850 && (waiting() || now()-lastProgress>=850)) {
-            lastPoll=now();
+        long t=now();
+        boolean stuck=phase==Phase.SENDING && paired && flow.creditStalled(t-lastProgress,t-lastPoll);
+        if (stuck || (t-lastPoll>=850 && (waiting() || t-lastProgress>=850))) {
+            lastPoll=t;
             pending(Op.POLL);
             check(gatt.readCharacteristic(status));
             return;

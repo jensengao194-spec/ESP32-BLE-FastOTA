@@ -1,0 +1,8 @@
+peer,image,trial,profile,selection,profile_ack,app_bytes,wire_bytes,connect_button_ms,available_button_ms,button_begin_ms,button_ready_ms,begin_ready_ms,receive_finish_ms,finish_ready_ms,connect_ready_ms,transfer_kB_s,effective_kB_s,usb_verify,boot_record
+Android,app+4png,1,immediate,full,readback,1987472,1550184,1070,7,1396,12961,11565,11248,274,14030,137.819,134.041,match,NEW
+Android,app+4png,2,warm,avoid12-28,readback,1987472,1550184,4291,3228,13,11142,11128,10790,291,15431,143.669,139.305,match,NEW
+Android,app+4png,3,warm,avoid12-28,readback,1987472,1550184,4855,3222,10,11104,11094,10758,276,15959,144.096,139.732,match,NEW
+Android,app+4png,4,warm,avoid12-28,readback,1987472,1550184,4275,3210,13,11047,11035,10724,262,15322,144.553,140.479,match,NEW
+Android,app+4png,5,warm,avoid12-28,readback,1987472,1550184,4258,3220,14,11193,11178,10836,285,15450,143.059,138.682,match,NEW
+Android,app+4png,6,warm,avoid12-28,readback,1987472,1550184,4293,3216,20,11120,11100,10768,281,15412,143.962,139.656,match,NEW
+Android,app+4png,7,immediate,avoid12-28,readback,1987472,1550184,1105,24,924,11976,11053,10708,292,13081,144.769,140.250,match,NEW

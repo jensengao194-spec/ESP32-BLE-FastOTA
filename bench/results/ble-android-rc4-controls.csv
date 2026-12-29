@@ -1,0 +1,3 @@
+case,app_bytes,wire_bytes,begin_ready_ms,start_ready_ms,connect_ready_ms,receive_ack_ms,usb_readback,boot_record
+app-warm,676752,344788,3750,3763,8014,3527,match,NEW
+full-first-use,1987472,1550184,11532,12831,14673,11268,match,NEW

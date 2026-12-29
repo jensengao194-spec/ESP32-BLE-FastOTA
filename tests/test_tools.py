@@ -1,12 +1,14 @@
 """Offline packing tests. Fixtures exercise both layouts and are not bootable."""
 import hashlib
 import struct
+import subprocess
 import sys
 import unittest
 from dataclasses import replace
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
+import build_firmware
 import compress
 import pack
 import package_firmware as factory
@@ -34,6 +36,18 @@ class ToolTests(unittest.TestCase):
         cls.old = Image.parse(example("1.0"))
         cls.new = Image.parse(fixture_image())
         cls.caps = Capabilities(cls.new.product, 0x1F0000, b"FT01", True, cls.old.data[-32:], True, True)
+
+    def test_power_option_requires_opted_in_receiver(self):
+        command = [sys.executable, str(Path(build_firmware.__file__))]
+        for args in [("embedded",), ("embedded", "--xmc-d"), ("fbl", "--xmc-d"),
+                     ("embedded", "--rv-bulk"), ("embedded", "--xmc-d", "--rv-bulk", "--signer-public", "bad")]:
+            result = subprocess.run([*command, *args, "--rv-tx18"], capture_output=True, text=True, timeout=10)
+            self.assertEqual(result.returncode, 2)
+            self.assertIn("--rv-bulk requires" if "--rv-bulk" in args else "--rv-tx18 requires", result.stderr)
+        defaults = build_firmware.merged_defaults(
+            [build_firmware.ROOT / "firmware" / name for name in
+             ("sdkconfig.defaults", "sdkconfig.xmc-d", "sdkconfig.rv-bulk")])
+        self.assertNotIn("CONFIG_FASTOTA_RV_TX18=y", defaults)
 
     def test_layout_swap_and_corrupt_table(self):
         for test in (True, False):

@@ -21,16 +21,18 @@ def merged_defaults(paths):
 
 
 BULK_REQUIRED = {
-    "CONFIG_FASTOTA_RV_BULK=y", "CONFIG_SPI_FLASH_AUTO_CHECK_SUSPEND_STATUS=y",
+    "CONFIG_FASTOTA_RV_BULK=y", "CONFIG_FASTOTA_RV_AUTO_CHANNELS=y", "CONFIG_SPI_FLASH_AUTO_CHECK_SUSPEND_STATUS=y",
     "CONFIG_SPI_FLASH_AUTO_SUSPEND=y", "CONFIG_SPI_FLASH_SUSPEND_TSUS_VAL_US=50",
     "CONFIG_COMPILER_OPTIMIZATION_PERF=y", "CONFIG_MBEDTLS_COMPILER_OPTIMIZATION_PERF=y",
     "CONFIG_BT_NIMBLE_MSYS_1_BLOCK_COUNT=50", "CONFIG_BT_NIMBLE_TRANSPORT_ACL_FROM_LL_COUNT=50",
     "CONFIG_BT_NIMBLE_ATT_PREFERRED_MTU=498", "CONFIG_FASTOTA_XZ=y", "CONFIG_FASTOTA_REVERSE=y",
-    "CONFIG_FASTOTA_BATCH_ACK=y", "CONFIG_BT_CTRL_CE_LENGTH_TYPE_CE=y",
+    "CONFIG_FASTOTA_BATCH_ACK=y", "CONFIG_BT_CTRL_CE_LENGTH_TYPE_ORIG=y",
 }
 
 
-def build(profile, root, xmc_d=False, signer=None, rv_bulk=False):
+def build(profile, root, xmc_d=False, signer=None, rv_bulk=False, rv_tx18=False):
+    if rv_tx18 and not rv_bulk:
+        raise ValueError("The RF power option requires the RB01 experimental profile")
     app_only = profile == "application"
     project = ROOT / ("examples/application" if app_only else "firmware")
     name = {"fbl": "fastota_fbl", "application": "fastota_app"}.get(profile, "fastota_demo")
@@ -51,6 +53,9 @@ def build(profile, root, xmc_d=False, signer=None, rv_bulk=False):
         sources.append(project / "sdkconfig.rv-bulk")
     defaults = output / "profile.defaults"
     settings = merged_defaults(sources)
+    if rv_tx18:
+        settings = settings.replace('-rv-xmcd"', '-p18-rv-xmcd"')
+        settings += "CONFIG_FASTOTA_RV_TX18=y\n"
     if signer is not None:
         settings += f'CONFIG_FASTOTA_SIGNED_ENTRY=y\nCONFIG_FASTOTA_SIGNER_HEX="{signer}"\n'
     defaults.write_text(settings)
@@ -70,8 +75,9 @@ def build(profile, root, xmc_d=False, signer=None, rv_bulk=False):
     if profile in ("fbl", "application"):
         required |= {"CONFIG_BOOTLOADER_APP_TEST=y", "CONFIG_BOOTLOADER_NUM_PIN_APP_TEST=3"}
     if profile in ("fbl", "embedded"):
-        required |= {"CONFIG_FASTOTA_REVERSE=y", "CONFIG_FASTOTA_XZ=y", "CONFIG_BT_CTRL_CE_LENGTH_TYPE_CE=y"}
-        required.add("CONFIG_FASTOTA_BATCH_ACK=y")
+        required |= {"CONFIG_FASTOTA_REVERSE=y", "CONFIG_FASTOTA_XZ=y", "CONFIG_FASTOTA_BATCH_ACK=y"}
+        if not rv_bulk:
+            required.add("CONFIG_BT_CTRL_CE_LENGTH_TYPE_CE=y")
     if profile == "embedded":
         required.add("CONFIG_BT_NIMBLE_ATT_PREFERRED_MTU=498")
     if "CONFIG_FASTOTA_PREERASE_ON_HANDSHAKE=y" in options:
@@ -89,6 +95,8 @@ def build(profile, root, xmc_d=False, signer=None, rv_bulk=False):
             raise RuntimeError("Bulk assembly requires streaming erases")
     elif {"CONFIG_FASTOTA_RV_BULK=y", "CONFIG_SPI_FLASH_AUTO_CHECK_SUSPEND_STATUS=y"} & options:
         raise RuntimeError("Unexpected bulk flash settings")
+    if ("CONFIG_FASTOTA_RV_TX18=y" in options) != rv_tx18:
+        raise RuntimeError("Unexpected reverse link transmit power configuration")
     if "CONFIG_SPI_FLASH_FORCE_ENABLE_XMC_C_SUSPEND=y" in options:
         raise RuntimeError("Unsupported XMC-C forced suspend")
     if signer is not None:
@@ -117,7 +125,14 @@ if __name__ == "__main__":
     parser.add_argument("--signer-public", type=Path, help="opt-in embedded SG01 public point (.sec1, 65 bytes)")
     parser.add_argument("--rv-bulk", action="store_true",
                         help="RB01 performance build, requires embedded --xmc-d and qualified flash")
+    parser.add_argument("--rv-tx18", action="store_true",
+                        help="request +18 dBm on BF01 return links only, requires a qualified RF setup")
     args = parser.parse_args()
+    if args.rv_tx18 and not args.rv_bulk:
+        parser.error("--rv-tx18 requires --rv-bulk")
+    if args.rv_tx18:
+        args.build_root = args.build_root / "tx18"
+        print("Experimental BF01 +18 dBm. Verify antenna, supply and regional limits.", flush=True)
     if args.rv_bulk and (args.profile != "embedded" or not args.xmc_d or args.signer_public):
         parser.error("--rv-bulk requires embedded --xmc-d without --signer-public")
     signer = None
@@ -140,7 +155,7 @@ if __name__ == "__main__":
         parser.error("Activate the ESP-IDF environment first.")
     variants = ("embedded", "minimal", "fbl", "application") if args.profile == "all" else (args.profile,)
     for variant in variants:
-        build(variant, args.build_root.resolve(), args.xmc_d, signer, args.rv_bulk)
+        build(variant, args.build_root.resolve(), args.xmc_d, signer, args.rv_bulk, args.rv_tx18)
     if args.profile == "all":
         tables = [(args.build_root / p / "partition_table/partition-table.bin").read_bytes()
                   for p in ("fbl", "application")]

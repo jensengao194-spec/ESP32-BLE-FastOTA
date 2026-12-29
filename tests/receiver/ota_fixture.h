@@ -68,6 +68,7 @@ int esp_ota_abort(esp_ota_handle_t);
 int esp_ota_set_boot_partition(const esp_partition_t *);
 int esp_partition_get_sha256(const esp_partition_t *, uint8_t *);
 int esp_partition_read(const esp_partition_t *, size_t, void *, size_t);
+int esp_partition_write(const esp_partition_t *, size_t, const void *, size_t);
 int esp_image_get_metadata(const esp_partition_pos_t *, esp_image_metadata_t *);
 
 #define PSA_HASH_OPERATION_INIT {0}

@@ -20,9 +20,19 @@ The dedicated layout keeps one `fastota_fbl` image at `0x390000` in the 384 KiB 
 
 ## XMC-D preview
 
-The [RB01 preview](https://github.com/jensengao194-spec/ESP32-BLE-FastOTA/releases/tag/v1.3.0-rc.1) has the embedded partition map and a separate product name, `fastota_xmcd`. Use `FastOTA-C3-rv-bulk-xmc-d.zip` only on a qualified 4 MiB XMC-D with JEDEC `46 40 16`. Verify the flash revision and suspend support **before writing**. The application checks the ID again at receiver startup, after the flash driver has already started. A Super Mini label alone is insufficient. Keep the generic firmware if unsure.
+The [Android RC4 preview](https://github.com/jensengao194-spec/ESP32-BLE-FastOTA/releases/tag/v1.3.0-rc.4) has the embedded partition map and a separate product name, `fastota_xmcd`. Use the default-power archive `FastOTA-C3-XMC-D-rc4-Default.zip` only on a qualified 4 MiB XMC-D with JEDEC `46 40 16`. Verify the flash revision and suspend support **before writing**. The application checks the ID again at receiver startup, after the flash driver has already started. A Super Mini label alone is insufficient. Keep the generic firmware if unsure.
 
 Use the matching factory files for the first wired installation. For another RB01 update select `ota/fastota_xmcd.bin` and leave compression on. The [matching Android app](../clients/android/README.md#rb01) offers a reverse link for XZ01. Uncheck it for direct BLE. Mac Turbo retains RV01. See [build and test commands](../README.ai.md#build-and-test).
+
+### BF01 TX18
+
+The standard build keeps the controller default. The experimental `FastOTA-C3-XMC-D-rc4-TX18.zip` bundle requests +18 dBm only on a BF01 return connection. Verify antenna gain, power supply, board rating and the applicable RF limits before using this option. Use separate output directories for both builds. The stock APK works with either.
+
+```bash
+python3 tools/build_firmware.py embedded --xmc-d --rv-bulk --rv-tx18
+python3 tools/package_firmware.py --rv-bulk --build-root build/tx18 --output dist/tx18
+python3 tools/verify_firmware.py dist/tx18/FastOTA-C3-rv-bulk-xmc-d.zip
+```
 
 ## First installation on a blank development board
 

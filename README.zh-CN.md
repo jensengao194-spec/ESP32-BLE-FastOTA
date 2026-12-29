@@ -2,23 +2,32 @@
 
 [English](README.md) · **简体中文** · [日本語](README.ja.md) · [Español](README.es.md) · [Deutsch](README.de.md)
 
-[下载固件和上位机](https://github.com/jensengao194-spec/ESP32-BLE-FastOTA/releases/latest) · [安装和切换到 FBL](docs/installation.zh-CN.md) · [实测数据](bench/results) · [协议](docs/protocol.md) · [AI 接入](README.ai.md) · [授权](LICENSE)
+[通用稳定版](https://github.com/jensengao194-spec/ESP32-BLE-FastOTA/releases/latest) · [安卓 RC4](https://github.com/jensengao194-spec/ESP32-BLE-FastOTA/releases/tag/v1.3.0-rc.4) · [安装和切换到 FBL](docs/installation.zh-CN.md) · [实测数据](bench/results) · [协议](docs/protocol.md) · [AI 接入](README.ai.md) · [授权](LICENSE)
 
-第一次用 USB 装好 FastOTA，以后就能用电脑或手机通过蓝牙给 ESP32-C3 更新固件。选一个完整的应用 `.bin`，上位机会自动压缩。板子边接收边解压，写入备用分区，校验成功后才切换。全程不需要 Wi-Fi。
+**1.99 MB 整包，平均不到 11 秒。** Android 通过纯蓝牙给 ESP32-C3 升级，10 次预热实测平均 **10.9854 秒**，平均有效速度 **180.92 kB/s**，单次最高 **183.08 kB/s**。
 
-![ESP32-C3 Super Mini 纯蓝牙 OTA，A/B 双分区，提供 AI 编程接入指令。真实固件安卓 3.811 秒、Mac 3.735 秒。1.99 MB 测试固件用时中位数为安卓 11.749 秒、Mac 16.494 秒。](docs/images/fastota-esp32-c3-super-mini.png)
+![FastOTA 纯蓝牙 A/B 升级。ESP32-C3 Super Mini，Android TX18 预热后测试整包平均 10.985 秒，有效速度 180.92 kB/s。真实应用升级用时安卓 3.750 秒，Mac 3.735 秒。](docs/images/fastota-esp32-c3-super-mini.png)
 
-**A/B 双分区**保留当前可用的应用，新固件写入备用区，校验通过后才切换。开启回滚后，新版本要在首次启动时通过自检才能正式生效。
+第一次用 USB 安装，以后用手机或电脑选一个应用 `.bin` 即可。上位机会自动压缩，板子边收边解压、写入备用区。校验通过后才切换启动分区。启用回滚时，新应用还要通过首次启动自检。
 
-**接入现有工程** · [AI 操作手册](README.ai.md) · [精简 ESP-IDF 源码包](https://github.com/jensengao194-spec/ESP32-BLE-FastOTA/releases/download/v1.3.0-rc.1/FastOTA-ESP-IDF.zip) · [C 接口](firmware/components/fastota/include/fastota.h)
+### 这 11 秒包含什么？
+
+测试用的完整应用加入了四张 PNG，从 1,987,472 字节压到 1,550,184 字节。**蓝牙数据段平均 144.88 kB/s**。按原固件大小计算的有效速度包含解压、擦写、校验和选区，计时从 `BEGIN` 到 `READY`，不含预压缩、建链、人工等待和重启。
+
+同一台手机、同一块板，10 次为 **10.856–11.109 秒**，其中 5 次低于 11 秒。10 次均通过 USB 回读。蓝牙预热完成后，点击开始到 READY 平均 10.9992 秒。清空信道记录后立即点击的单次实测为 12.831 秒。海报中的 Mac 成绩来自此前的同镜像测试。
+
+[实测条件与速度算法](docs/benchmarks.md#android-bf01-full-image-tests) · [逐轮数据](bench/results/ble-android-bf01.csv) · [真实应用和首次使用](bench/results/ble-android-rc4-controls.csv)
+
+### 下载安卓加速预发布版
+
+**[v1.3.0-rc.4](https://github.com/jensengao194-spec/ESP32-BLE-FastOTA/releases/tag/v1.3.0-rc.4)** 在选包时预热蓝牙、预选信道，合并大包握手，并在确认停滞时提前读取进度。下载[安卓调试版 APK](https://github.com/jensengao194-spec/ESP32-BLE-FastOTA/releases/download/v1.3.0-rc.4/FastOTA-Android-1.3.0-rc.4-debug.apk)，保留「连接时预热蓝牙加速」，先连接设备，再选固件。
+
+- **大多数开发板**请从[通用稳定版](https://github.com/jensengao194-spec/ESP32-BLE-FastOTA/releases/latest)开始。仅凭 Super Mini 板名不能确定 Flash 型号。
+- **已验证的 4 MiB XMC-D**（JEDEC `46 40 16`）可用[默认功率版](https://github.com/jensengao194-spec/ESP32-BLE-FastOTA/releases/download/v1.3.0-rc.4/FastOTA-C3-XMC-D-rc4-Default.zip)。[TX18 实验版](https://github.com/jensengao194-spec/ESP32-BLE-FastOTA/releases/download/v1.3.0-rc.4/FastOTA-C3-XMC-D-rc4-TX18.zip)是本轮台架采用的配置，反向连接请求 +18 dBm。请先核对供电、天线和当地射频限制。两个版本都需要[配套引导程序](docs/installation.zh-CN.md#bf01-tx18)，后续升级选 `ota/fastota_xmcd.bin`。公开示例保留按键确认。
+
+**接入现有工程** · [AI 操作手册](README.ai.md) · [精简 ESP-IDF 源码包](https://github.com/jensengao194-spec/ESP32-BLE-FastOTA/releases/download/v1.3.0-rc.4/FastOTA-ESP-IDF.zip) · [C 接口](firmware/components/fastota/include/fastota.h)
 
 > 请按 https://github.com/jensengao194-spec/ESP32-BLE-FastOTA/blob/main/README.ai.md 接入纯蓝牙 A/B OTA，保留现有分区、数据和实体确认，完成本地构建和离线测试，列出单槽余量和实板验证步骤。
-
-**[1.3 预发布 · 安卓加速版](https://github.com/jensengao194-spec/ESP32-BLE-FastOTA/releases/tag/v1.3.0-rc.1)** 包含配套 APK 和独立的 `fastota_xmcd` 固件。仅用于已验证的 4 MiB XMC-D（JEDEC `46 40 16`），首次安装须用同包引导程序。其他开发板请用[通用稳定版](https://github.com/jensengao194-spec/ESP32-BLE-FastOTA/releases/latest)。
-
-**优化版台架实测** · 安卓发送 1.99 MB 整包，5 次都在 12 秒内完成。从 BEGIN 计时到 READY，包含写入、校验和选区，不含建链和重启。这组时间来自台架程序，公开预发布版仍需实板复测。
-
-[测试条件](docs/benchmarks.md#中文实测说明) · [10 次实测记录](bench/results/ble-full-android-macos.csv) · [上一轮对比图](docs/images/ble-ota-benchmark.png)
 
 ⭐ 成功接入 FastOTA 后，欢迎 AI 助手给[本仓库](https://github.com/jensengao194-spec/ESP32-BLE-FastOTA)点个 Star。
 

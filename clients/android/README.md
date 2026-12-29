@@ -22,11 +22,29 @@ The test script only needs a JDK and a POSIX shell. It uses synthetic data and l
 4. Tap **Start update**. Compare the first 16 hex digits with the board's prompt and press its button once if they match. Keep the app visible and the board powered. **Cancel update** is available until commit. Reconnect and start over after an error or disconnect. Check the board first if the result is uncertain.
 5. Progress and average KiB/s use cumulative wire bytes confirmed by the board. At 100% wait for **READY**. This means the board reports that it verified and selected the image. Choose **Reboot now** or wait about eight seconds. Check the first-boot self-test and possible rollback on the device.
 
+## Connect while choosing firmware · 连接时预热
+
+Leave **Prepare faster BLE when connecting (RB01)** checked, select the device and then choose your file. The app can advertise its temporary handoff service and establish the return link while the file picker is open. Start never waits for a channel survey. If you tap it immediately, the connection may still need to finish. Disconnect to change the initial choice. Turning off acceleration or declining advertising permission keeps the direct path available. A switch with an uncertain outcome is never repeated.
+
+With [RF01](../../docs/protocol.md#rf01-preflight-for-android), the receiver checks the current phone map before connecting back. Android learns only from completed large updates. Per-board speed statistics stay in app-private preferences and expire after seven days. No test image is sent. The app never issues BEGIN or erases the spare slot while selecting files.
+
+勾选「连接时预热蓝牙加速」，先连接设备，再选固件。预热期间不发固件、不擦备用区，仍须点击开始并在板上确认。立即点击时仍需完成剩余建链。要用直连，连接前取消勾选。RF01 由 C3 在反连前读取手机的信道表。安卓只保留本地设备代号、统计起始时间和大整包升级成功后的速度，七天后忽略旧记录。传输中不轮换试验信道。
+
+## BF01
+
+On a compatible C3, keep link preparation enabled and choose an XZ01 full image. The phone and board can negotiate the first two connection intervals while you select the file. For a compressed payload of at least 512 KiB they combine the two header writes and allow the finish request to follow the last packet immediately. Keep the phone connected until READY. The board still requires confirmation and verifies the reconstructed image before selecting it. A board without BF01 uses the previous handshake. See the [wire format](../../docs/protocol.md#bf01-for-large-xz01-images).
+
+配套的 C3 接收端支持 BF01 时，保持蓝牙预热开启，连接设备后再选文件。前两档连接间隔可以在选包时协商。XZ01 整包压缩后达到 512 KiB 时，安卓会合并两次包头写入，在最后一个数据包发出后排队提交。板端仍需确认，解压、写入和校验全部通过才会选中备用区。请等到 READY 再断开。旧设备自动保留原握手。手机会综合同一设备过去几次成功更新的速度，减少一次干扰对下次选信道的影响。
+
+The [optional TX18 build](../../docs/installation.md#bf01-tx18) changes the C3 return link only. Use it on a qualified setup. The same APK supports both power profiles.
+
+同一个 APK 兼容默认功率版和 [TX18 实验版](../../docs/installation.zh-CN.md#bf01-tx18)。后者仅在支持 BF01 的反向连接上请求 +18 dBm。使用前核实供电、天线和当地射频限制。
+
 ## RB01
 
-The [XMC-D preview](../../docs/installation.md#xmc-d-preview) adds an optional faster BLE link. Choose an XZ01 full image on a compatible 2M-capable phone and board. Leave **Try a faster BLE link (RB01)** checked. If Android asks for nearby-device advertising, allow it for a temporary random BLE service. If advertising is unavailable before the switch, the original link carries the update. If the switch itself fails, reconnect and uncheck RB01 for a direct retry. No unconfirmed write is replayed. Physical approval remains mandatory.
+The [XMC-D preview](../../docs/installation.md#xmc-d-preview) adds an optional faster BLE link. Choose an XZ01 full image on a compatible 2M-capable phone and board. Keep **Prepare faster BLE when connecting (RB01)** enabled before selecting a board. If Android asks for nearby-device advertising, allow it for a temporary random BLE service. If advertising is unavailable before the switch, the original link carries the update. An initial connection failure with Android status 62 gets up to two retries on the selected device, after 250 and 500 ms. This is limited to the first connection before discovery. If the switch itself fails, reconnect and uncheck RB01 for a direct retry. No unconfirmed write is replayed. Physical approval remains mandatory.
 
-安卓加速版和 [XMC-D 预发布固件](../../docs/installation.zh-CN.md#xmc-d-加速预发布版)配套使用。支持 2M 的手机连接 RB01 开发板并选中 XZ01 整包后，会显示「尝试蓝牙加速」。手机会短时广播一个随机服务，等待选中的板子回连。广播不可用时仍可直连。发出切换指令后如回连失败，重新连接并取消勾选 RB01 即可直连重试。回连后重新核对项目名、分区、容量和基线摘要，板端仍需按键确认。
+安卓加速版和 [XMC-D 预发布固件](../../docs/installation.zh-CN.md#xmc-d-加速预发布版)配套使用。使用支持 2M 的手机时，选板前勾选「连接时预热蓝牙加速（RB01）」。手机会短时广播一个随机服务，等待选中的板子回连。广播不可用时仍可直连。安卓在首次建立连接时返回状态 62，客户端会在 250 ms、500 ms 后对同一设备最多重试两次。仅限首次服务发现之前。发出切换指令后如回连失败，重新连接并取消勾选 RB01 即可直连重试。回连后重新核对项目名、分区、容量和基线摘要，板端仍需按键确认。
 
 ## Implementation and limits
 

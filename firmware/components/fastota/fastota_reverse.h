@@ -2,11 +2,22 @@
 // RV01 reverses the link role only. The board is still the GATT server and
 // OTA still requires a separate, fresh local confirmation of the exact digest.
 #pragma once
+#ifdef CONFIG_FASTOTA_RV_AUTO_CHANNELS
+#include "host/ble_hs_hci.h"
+#ifdef CONFIG_FASTOTA_RV_TX18
+#include "esp_bt.h"
+#endif
+#include "fastota_channels.h"
+static OtaRadio radio;
+#endif
 static const ble_uuid128_t reverse_uuid = OTA_UUID(12), wake_uuid = OTA_UUID(13);
 static struct {
     enum { NORMAL, HANDOFF, SEARCH, CONNECTING, DISCOVER, LINKED, CLOSING } phase;
     ble_uuid128_t token;
     bool short_interval;
+#ifdef CONFIG_FASTOTA_RV_AUTO_CHANNELS
+    bool report_map, warm_intervals;
+#endif
     uint16_t conn, first, last, value, cccd;
     int64_t after, deadline;
 } rv;
@@ -16,8 +27,18 @@ static int reverse_request(const uint8_t *p, uint16_t n, int64_t now) {
 #ifdef CONFIG_FASTOTA_RV_BULK
     short_interval = n == 18 && p[17] == 6;
 #endif
+#ifdef CONFIG_FASTOTA_RV_AUTO_CHANNELS
+    uint8_t profile = n == 19 && p[17] == 6 ? ota_hint(p[18]) : RF_UNKNOWN;
+    bool hint = profile != RF_UNKNOWN;
+    short_interval |= hint;
+#endif
     if ((n != 17 && !short_interval) || s.state != FASTOTA_IDLE || rv.phase != NORMAL)
         return ERR_PROTOCOL;
+#ifdef CONFIG_FASTOTA_RV_AUTO_CHANNELS
+    rv.report_map = hint;
+    rv.warm_intervals = hint && (p[18] & 0xf0) == 0xb0;
+    radio.requested = hint ? profile : RF_ALL;
+#endif
     rv.short_interval = short_interval;
     rv.token.u.type = BLE_UUID_TYPE_128;
     for (unsigned i = 0; i < 16; ++i)
@@ -37,8 +58,14 @@ static int rv_subscribed(uint16_t h, const struct ble_gatt_error *err, struct bl
     if (h == rv.conn && rv.phase == DISCOVER) {
         if (err->status)
             reverse_close();
-        else
+        else {
             rv.phase = LINKED;
+#ifdef CONFIG_FASTOTA_RV_TX18
+            // Best effort on this ACL only. Continue at the current power on failure.
+            if (rv.warm_intervals)
+                (void)esp_ble_tx_power_set_enhanced(ESP_BLE_ENHANCED_PWR_TYPE_CONN, h, ESP_PWR_LVL_P18);
+#endif
+        }
     }
     return 0;
 }
@@ -138,8 +165,12 @@ static void reverse_event(struct ble_gap_event *event) {
     }
 }
 static bool reverse_active(int64_t now) {
-    if (rv.phase == NORMAL)
+    if (rv.phase == NORMAL) {
+#ifdef CONFIG_FASTOTA_RV_AUTO_CHANNELS
+        ota_release(&radio, now, ble_hs_hci_set_chan_class);
+#endif
         return false;
+    }
     if (rv.phase == LINKED || rv.phase == CLOSING)
         return true;
     if (now >= rv.deadline) {
@@ -159,6 +190,10 @@ static bool reverse_active(int64_t now) {
         if (ble_gap_terminate(rv.conn, BLE_ERR_REM_USER_CONN_TERM))
             rv.phase = NORMAL;
     } else if (rv.phase == SEARCH && !ble_gap_disc_active()) {
+#ifdef CONFIG_FASTOTA_RV_AUTO_CHANNELS
+        if (rv.short_interval)
+            ota_preselect(&radio, now, ble_hs_hci_set_chan_class);
+#endif
         const struct ble_gap_disc_params scan = {.itvl = 64, .window = 60};
         if (ble_gap_disc(addr_type, 1500, &scan, gap_event, NULL))
             rv.phase = NORMAL;

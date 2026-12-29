@@ -130,6 +130,38 @@ def check_v11(data):
     print("Watchdog: five cases including both rollback directions and recovery")
 
 
+def bf01(data):
+    # Use complete cohorts, not the fastest trials or the average of rounded rates.
+    rows = load(data / "ble-android-bf01.csv")
+    controls = load(data / "ble-android-rc4-controls.csv")
+    check(len(rows) == 25 and len(controls) == 2, "BF01 trial counts")
+    for row in rows + controls:
+        check(row["usb_readback"] == "match" and row["boot_record"] == "NEW", row)
+        check(0 < int(row["wire_bytes"]) <= int(row["app_bytes"]), row)
+        check(0 < int(row["receive_ack_ms"]) <= int(row["begin_ready_ms"])
+              <= int(row["start_ready_ms"]) <= int(row["connect_ready_ms"]), row)
+    selected = []
+    for group in ("TX18-37.5-first", "TX18-37.5-repeat"):
+        trials = [r for r in rows if r["group"] == group]
+        check(sorted(int(r["run"]) for r in trials) == [1, 2, 3, 4, 5], group)
+        for row in trials:
+            check((row["app_bytes"], row["wire_bytes"]) == ("1987472", "1550184"), row)
+            check(row["requested_dBm"] == "18" and row["observed_intervals_ms"].endswith("/37.5"), row)
+            for rate, size, period in (("transfer_kB_s", "wire_bytes", "receive_ack_ms"),
+                                       ("effective_wire_kB_s", "wire_bytes", "begin_ready_ms"),
+                                       ("effective_app_kB_s", "app_bytes", "begin_ready_ms")):
+                check(abs(int(row[size]) / int(row[period]) - float(row[rate])) < .001, row)
+        selected.extend(trials)
+    elapsed = [int(r["begin_ready_ms"]) for r in selected]
+    app = sum(int(r["app_bytes"]) for r in selected)
+    wire = sum(int(r["wire_bytes"]) for r in selected)
+    rx = sum(int(r["receive_ack_ms"]) for r in selected)
+    print(f"\nBF01 TX18, {len(selected)} full images, {sum(t < 11000 for t in elapsed)} under 11 s")
+    print(f"Mean BEGIN to READY {sum(elapsed) / len(elapsed) / 1000:.4f} s, "
+          f"effective {app / sum(elapsed):.2f} kB/s, best run {app / len(elapsed) / min(elapsed):.2f} kB/s")
+    print(f"Compressed data phase {wire / rx:.2f} kB/s, BEGIN to READY {wire / sum(elapsed):.2f} kB/s")
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--data", type=Path, default=HERE / "results")
@@ -148,3 +180,4 @@ if __name__ == "__main__":
     summary(args.data / "radio.csv", "series")
     summary(args.data / "experiments.csv", "build")
     check_v11(args.data)
+    bf01(args.data)

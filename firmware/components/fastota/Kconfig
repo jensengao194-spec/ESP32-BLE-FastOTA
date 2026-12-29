@@ -85,3 +85,24 @@ config FASTOTA_RV_BULK
         Use only with verified JEDEC 46 40 16 and a compatible bootloader.
         Negotiate longer connection events for opted-in senders. Pipeline
         a separate SHA-256 over readback with writes for large XZ01 apps.
+
+config FASTOTA_RV_AUTO_CHANNELS
+    bool "Choose the Android BLE channel map before reverse connection"
+    depends on FASTOTA_RV_BULK && BT_NIMBLE_MAX_CONNECTIONS = 1
+    default n
+    help
+        For a dedicated controller using the default host classification.
+        Read the phone channel map on the first connection and apply at
+        most one hint before the reverse link. Leave the controller's
+        own automatic channel assessment enabled. Do not use with another
+        controller-wide channel classification policy.
+
+config FASTOTA_RV_TX18
+    bool "Request +18 dBm on the selected Android return connection"
+    depends on FASTOTA_RV_AUTO_CHANNELS && IDF_TARGET_ESP32C3
+    default n
+    help
+        Experimental. Enable only for a board, supply, antenna and region
+        qualified for this power. The request applies to the BF01 reverse
+        connection after subscription. It does not change advertising,
+        scanning, direct connections or the controller's global default.

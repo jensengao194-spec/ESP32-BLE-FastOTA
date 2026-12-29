@@ -98,6 +98,8 @@ def bundle(outputs, profile):
         product = BULK_PRODUCT
     image = check_app((app / (product + ".bin")).read_bytes(), product, layout(dedicated)[2][-1])
     require(image.version.endswith("-rv-xmcd") == bulk, "Wrong firmware version for profile")
+    tx18 = "CONFIG_FASTOTA_RV_TX18=y" in settings
+    require(tx18 == image.version.endswith("-p18-rv-xmcd"), "Wrong RF profile for image")
     boot = (root / "bootloader/bootloader.bin").read_bytes()
     require(32 < len(boot) <= 0x8000 and boot[0] == 0xE9 and boot[12:14] == b"\5\0" and
             boot[23] == 1 and hashlib.sha256(boot[:-32]).digest() == boot[-32:], "Bad C3 bootloader")
@@ -130,6 +132,9 @@ def bundle(outputs, profile):
            "Use this bundle's bootloader. Never send this app to a generic installation.\n"
            "仅限已验证的 4 MiB XMC-D，写入前核对 JEDEC 46 40 16，必须使用配套引导程序。\n"
            if bulk else "")
+        + ("BF01 +18 dBm request. Check RF limits, antenna and supply before use.\n"
+           "本包会为 BF01 反向连接请求 +18 dBm，使用前请核对天线、供电和当地射频限制。\n"
+           if tx18 else "")
         + "The factory folder is for a blank development board only. Back up any existing contents.\n"
         "It replaces the bootloader, partition table, app and boot selection. Use only files from this profile.\n"
         "From factory/ with esptool v5: python -m esptool --chip esp32c3 -p PORT write-flash @flash_args\n"

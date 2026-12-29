@@ -1,0 +1,8 @@
+peer,image,run,target_bytes,wire_bytes,encoding,connect_ready_ms,begin_ready_ms,receive_finish_ms,finish_ready_ms,transfer_kB_s,effective_kB_s,usb_verify,boot_record
+Android,app+4png,1,1987472,1550184,XZ01,13559,11317,11023,255,140.632,136.978,match,NEW
+Android,app+4png,2,1987472,1550184,XZ01,13338,11253,10933,274,141.789,137.757,match,NEW
+Android,app+4png,3,1987472,1550184,XZ01,13327,11149,10827,280,143.178,139.042,match,NEW
+Android,app+4png,4,1987472,1550184,XZ01,13793,11368,11020,289,140.670,136.364,match,NEW
+Android,app+4png,5,1987472,1550184,XZ01,13623,11414,11093,277,139.744,135.814,match,NEW
+Android,app+4png,retry-check,1987472,1550184,XZ01,13803,11363,11055,269,140.225,136.424,match,NEW
+Android,app,1,676752,344788,XZ01,5541,3571,3404,113,101.289,96.552,match,NEW

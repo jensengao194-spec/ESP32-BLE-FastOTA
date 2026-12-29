@@ -93,10 +93,13 @@ public final class ProtocolTest {
             w.accepted(p.length);
         }
         check(w.next()==null);
+        check(!w.creditStalled(299,500) && w.creditStalled(300,500)==fast);
+        check(!w.creditStalled(310,10) && !w.creditStalled(850,1000));
         w.update(status(length,payload-1,255),247);
         check(w.next()==null);
         w.update(status(length,payload,255),247);
         check(w.next()!=null);
+        check(!w.creditStalled(420,450));
         w.update(status(length,0,1),247);
         check(w.ack==payload && w.next()!=null);
         rejects(Fault.ACK,()->w.update(status(length,w.sent+1,4),247));
@@ -108,10 +111,66 @@ public final class ProtocolTest {
             w.accepted(packet.length);
             check(w.next()==null);
         }
+        check(!w.creditStalled(430,800));
+        check(!w.canCommit(false) && w.canCommit(true)==fast);
+        check(!w.acknowledgeFinish(status(length,length-1,1)) && w.ack<length);
+        rejects(Fault.ACK,()->w.acknowledgeFinish(status(length+1,length+1,1)));
+        if (fast) {
+            for (int state:new int[]{RECEIVE,VERIFY,READY}) {
+                byte[] report=new byte[20];
+                report[0]=1; report[1]=(byte)state; report[3]=64; report[19]=(byte)0xc3;
+                put(report,4,length); put(report,8,length); put(report,12,0x1f0000);
+                report[16]=(byte)0xee; report[17]=1;
+                Status finalAck=new Status(report);
+                check(w.acknowledgeFinish(finalAck) && w.ends.isEmpty());
+                check(committedReady(finalAck,length)==(state==READY));
+            }
+        }
         w.update(status(length,length,1),23);
+        check(w.canCommit(false) && w.canCommit(true));
         check(w.ack==length && w.ends.isEmpty());
     }
     static void reverse() {
+        RadioHistory fresh=new RadioHistory(null,1000);
+        byte[] old=new Handoff().request(java.util.UUID.randomUUID());
+        check(old.length==18 && fresh.choose()==0 && fresh.request(old,false).length==19);
+        check(fresh.record(0,700000,5000,1000)==null);
+        check(fresh.record(255,1550184,10600,1000)==null);
+        String full=fresh.record(0,1550184,11200,1000);
+        RadioHistory next=new RadioHistory(full,1010);
+        check(next.choose()==1 && (next.request(old,false)[18]&255)==161);
+        check((next.request(old,true)[18]&255)==177 && old.length==18);
+        RadioHistory trained=new RadioHistory(next.record(1,1550184,10700,1050),1100);
+        check(trained.choose()==1);
+        int prior=trained.rates[1];
+        String dipped=trained.record(1,1550184,11250,1110);
+        check(new RadioHistory(dipped,1111).choose()==1);
+        check(trained.rates[1]==(3*prior+1550184000/11250+2)/4);
+        for (int i=0;i<8;i++) trained.record(1,1550184,12000,1120+i);
+        check(trained.choose()!=1);
+        check(new RadioHistory(full,RadioHistory.TTL+1001).choose()==0);
+        check(new RadioHistory(full,999).choose()==0);
+        check(new RadioHistory("broken",1000).choose()==0);
+        check(new RadioHistory("5,999999,1,0,0",1000).choose()==0);
+        check(new RadioHistory("5,149000,0,0,0",1000).choose()==0);
+        check(new RadioHistory("5,140000,142000,0,0",1000).choose()==0);
+        check(new RadioHistory("5,133000,122000,0,0",1000).choose()==2);
+        check(new RadioHistory("5,133000,122000,131000,0",1000).choose()==3);
+        check(new RadioHistory("5,133000,122000,131000,144000",1000).choose()==3);
+        byte[] actualMap=new byte[68];
+        actualMap[67]=(byte)255;
+        check(RadioHistory.applied(actualMap)==255);
+        actualMap[67]=2;
+        check(RadioHistory.applied(actualMap)==2);
+        try { RadioHistory.applied(new byte[67]); throw new AssertionError(); }
+        catch (Invalid expected) { check(expected.fault==Fault.STATUS); }
+        actualMap[67]=4;
+        try { RadioHistory.applied(actualMap); throw new AssertionError(); }
+        catch (Invalid expected) { check(expected.fault==Fault.STATUS); }
+        check(initialRetryMs(62,0,true)==250 && initialRetryMs(62,1,true)==500);
+        check(initialRetryMs(62,2,true)==0 && initialRetryMs(62,-1,true)==0);
+        check(initialRetryMs(62,0,false)==0 && initialRetryMs(133,0,true)==0);
+        check(initialRetryMs(0,0,true)==0 && initialRetryMs(8,0,true)==0);
         check(serviceId(1).toString().equals("fbb10001-29dc-4d46-b1f4-6c527632b45d"));
         check(serviceId(17).toString().equals("fbb10011-29dc-4d46-b1f4-6c527632b45d"));
         byte[] p=new byte[99];
@@ -165,6 +224,21 @@ public final class ProtocolTest {
         Image big=new Image(makeImage(false,65536));
         byte[] preview=finishHeader(big,10,true,137);
         check(preview.length==134 && u32(preview,18)==big.raw.length);
+        int minimum=512*1024;
+        check(canPair(true,XZ01,minimum,157,134));
+        check(!canPair(false,XZ01,minimum,157,134) && !canPair(true,6,minimum,157,134));
+        check(!canPair(true,XZ01,minimum-1,157,134) && !canPair(true,XZ01,minimum,156,134));
+        check(!canPair(true,XZ01,minimum,157,18));
+        byte[] lead=new byte[20];
+        lead[0]=(byte)0x8a;
+        put(lead,1,minimum);
+        copy(lead,5,Arrays.copyOf(big.hash,15));
+        byte[] paired=pairedHeader(lead,preview);
+        check(paired.length==154 && (paired[0]&255)==0x8b && (lead[0]&255)==0x8a);
+        check(Arrays.equals(Arrays.copyOfRange(paired,1,20),Arrays.copyOfRange(lead,1,20)));
+        check(Arrays.equals(Arrays.copyOfRange(paired,20,154),preview));
+        rejects(Fault.STATUS,()->pairedHeader(lead,finishHeader(big.hash)));
+        rejects(Fault.STATUS,()->pairedHeader(new byte[20],preview));
         check(Arrays.equals(Arrays.copyOfRange(preview,22,134),Arrays.copyOf(big.raw,112)));
         check(finishHeader(big,6,true,137).length==134);
         check(finishHeader(big,10,true,136).length==18);

@@ -281,6 +281,16 @@ final class Protocol {
         System.arraycopy(hash,0,cmd,5,15);
         return cmd;
     }
+    static boolean canPair(boolean fast,int mode,int size,int mtu,int preview) {
+        return fast && mode==XZ01 && size>=512*1024 && mtu>=157 && preview==134;
+    }
+    static byte[] pairedHeader(byte[] first,byte[] tail) {
+        require(first.length==20 && (first[0]&255)==0x8a && tail.length==134 && tail[0]==2,Fault.STATUS);
+        byte[] both=Arrays.copyOf(first,154);
+        both[0]=(byte)0x8b;
+        System.arraycopy(tail,0,both,20,tail.length);
+        return both;
+    }
     static byte[] finishHeader(Image image,int mode,boolean pe,int mtu) {
         byte[] tail=finishHeader(image.hash);
         if (!pe || mtu<137 || image.raw.length<65536 || (mode!=6 && mode!=10)) return tail;
@@ -309,6 +319,13 @@ final class Protocol {
             require(state<=ERROR && slot<=1 && capacity>0 && ack<=total &&
                     (state!=RECEIVE || (window>0 && payload>0)),Fault.STATUS);
         }
+    }
+
+    // Retry only establishment failures on the first ACL. A switch or
+    // application write with an uncertain result must never be replayed.
+    static int initialRetryMs(int status,int previous,boolean initial) {
+        if (!initial || status!=62 || previous<0 || previous>=2) return 0;
+        return previous==0?250:500;
     }
 
     static UUID serviceId(int id) {
@@ -341,6 +358,65 @@ final class Protocol {
     }
 
     /** One random service per attempt. The original link can close before or after subscription. */
+    // RF01 is negotiated per session. Scores are integer wire bytes/second.
+    static final class RadioHistory {
+        static final long TTL = 7L*24*60*60*1000;
+        final int[] rates = new int[4];
+        long saved;
+        RadioHistory(String value,long now) {
+            if (value==null) return;
+            String[] parts=value.split(",",-1);
+            if (parts.length!=5) return;
+            try {
+                long stamp=Long.parseLong(parts[0]);
+                if (stamp<=0 || stamp>now || now-stamp>TTL) return;
+                int[] parsed=new int[4];
+                for (int i=0;i<4;i++) {
+                    parsed[i]=Integer.parseInt(parts[i+1]);
+                    if (parsed[i]<0 || parsed[i]>250000) return;
+                }
+                System.arraycopy(parsed,0,rates,0,4);
+                saved=stamp;
+            } catch (NumberFormatException ignored) {}
+        }
+        int choose() {
+            if (rates[0]<85000 || rates[0]>=148000) return 0;
+            int best=0;
+            for (int i=1;i<4;i++) if (rates[i]>rates[best]+2500) best=i;
+            if (best!=0) return best;
+            // Compare one suggestion per natural update. Never retry an image to learn.
+            if (rates[1]==0) return 1;
+            if (rates[0]<140000) {
+                if (rates[2]==0) return 2;
+                if (rates[3]==0) return 3;
+            }
+            return 0;
+        }
+        String record(int actual,int bytes,long elapsed,long now) {
+            if (actual<0 || actual>=4 || bytes<768*1024 || elapsed<=0 || now<=0) return null;
+            long rate=bytes*1000L/elapsed;
+            if (rate<=0 || rate>250000) return null;
+            // A single burst of interference should not discard a learned map.
+            int old=rates[actual];
+            rates[actual]=old==0?(int)rate:(3*old+(int)rate+2)/4;
+            // Expire the entire comparison together, even on frequently updated boards.
+            if (saved==0) saved=now;
+            return saved+","+rates[0]+","+rates[1]+","+rates[2]+","+rates[3];
+        }
+        byte[] request(byte[] legacy,boolean warm) {
+            require(legacy.length==18 && legacy[0]==9 && legacy[17]==6,Fault.STATUS);
+            byte[] extended=Arrays.copyOf(legacy,19);
+            extended[18]=(byte)((warm?0xb0:0xa0)+choose());
+            return extended;
+        }
+        static int applied(byte[] snapshot) {
+            require(snapshot!=null && (snapshot.length==68 || snapshot.length==100),Fault.STATUS);
+            int id=snapshot[snapshot.length-1]&255;
+            require(id<4 || id==255,Fault.STATUS);
+            return id;
+        }
+    }
+
     static final class Handoff {
         private boolean sent,acknowledged,disconnected,subscribed,attached;
         byte[] request(UUID id) {
@@ -386,6 +462,23 @@ final class Protocol {
             limit=Math.min(status.window,fast?64:32);
             payload=Math.min(status.payload,Math.min(512,mtu-3)-(fast?1:4));
             require(payload>0,Fault.STATUS);
+        }
+        // A full 64-packet flight takes ~220 ms at 140 kB/s. If the final
+        // credit notification was lost, read Status once before normal polling.
+        boolean creditStalled(long idleMs,long sincePollMs) {
+            return fast && limit>0 && sent<wire.length && ends.size()>=limit &&
+                    idleMs>=300 && idleMs<850 && sincePollMs>=idleMs;
+        }
+        boolean acknowledgeFinish(Status status) {
+            require(status.total==wire.length && status.ack<=sent,Fault.ACK);
+            if (status.ack!=wire.length || (status.state!=RECEIVE && status.state!=VERIFY &&
+                    status.state!=READY)) return false;
+            ack=sent;
+            ends.clear();
+            return true;
+        }
+        boolean canCommit(boolean paired) {
+            return ack==wire.length || (paired && fast && sent==wire.length);
         }
         byte[] next() {
             if (sent==wire.length || ends.size()>=limit) return null;
