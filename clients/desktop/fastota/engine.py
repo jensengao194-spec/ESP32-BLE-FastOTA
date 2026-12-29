@@ -20,6 +20,12 @@ ERRORS = (
     "invalid image",
     "resources",
     "boot selection",
+    "missing or stale operating conditions",
+    "motion detected",
+    "power mode does not permit updates",
+    "insufficient power",
+    "device busy",
+    "device fault",
 )
 
 
@@ -43,6 +49,11 @@ class Status:
             "Invalid board status",
         )
         return status
+
+    def check_error(self):
+        if self.state == ERROR or self.error:
+            name = ERRORS[self.error] if self.error < len(ERRORS) else "unknown"
+            raise RuntimeError(f"Board error {self.error}: {name}")
 
 
 async def capabilities(port, status):
@@ -79,11 +90,7 @@ class Session:
     def decode(self, event):
         raw, issued = event
         status = Status.parse(raw)
-        if status.state == ERROR or status.error:
-            code = status.error
-            raise RuntimeError(
-                f"Board error {code}: {ERRORS[code] if code < len(ERRORS) else 'unknown'}"
-            )
+        status.check_error()
         require(status.ack <= issued, "ACK beyond issued data")
         if status.state in (RECEIVE, VERIFY, READY):
             require(status.total == self.total, "Unexpected wire length")

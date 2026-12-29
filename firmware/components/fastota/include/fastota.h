@@ -22,6 +22,47 @@ enum fastota_state {
     FASTOTA_ERROR,
 };
 
+/* Product policy, independent of authentication and local approval. Invoked
+ * on the owner task, never under the BLE lock or for individual DATA writes.
+ * Read a coherent, fresh local snapshot. Do not block or call FastOTA here. */
+enum fastota_checkpoint {
+    FASTOTA_ENTER,      /* before restarting into the embedded loader */
+    FASTOTA_INSTALL,    /* before preparing the inactive slot, including pre-erase */
+    FASTOTA_ACTIVATE,   /* after verification, before changing the boot slot */
+    FASTOTA_REBOOT,     /* READY, boot slot already selected, before software reset */
+};
+
+enum fastota_decision {
+    FASTOTA_ALLOW = 1,  /* the only positive decision */
+    FASTOTA_DENY_UNKNOWN = 9,  /* missing, invalid or stale inputs */
+    FASTOTA_DENY_MOTION = 10,
+    FASTOTA_DENY_POWER_MODE = 11,
+    FASTOTA_DENY_POWER = 12,
+    FASTOTA_DENY_BUSY = 13,
+    FASTOTA_DENY_FAULT = 14,
+};
+
+typedef enum fastota_decision (*fastota_guard_fn)(enum fastota_checkpoint point, void *context);
+
+/* Register once per boot before any FastOTA service or entry request. The
+ * context must outlive the service. CONFIG_FASTOTA_REQUIRE_GUARD makes a
+ * missing callback deny by default, including after a software reset. */
+bool fastota_set_guard(fastota_guard_fn guard, void *context);
+
+/* Local event interlock. A monitor task may call these concurrently with
+ * the owner. Never call from an ISR. Capture the token when a condition
+ * fails, before queuing an event. Zero means no active request. Tokens are
+ * opaque, valid only in this boot and must never come from a sender. */
+uint32_t fastota_guard_token(void);
+/* Report a FASTOTA_DENY_* reason. Before selection this ends the request.
+ * Once selection starts it holds software reboot instead. Returns false
+ * for a stale token or once a software reset has been committed. */
+bool fastota_revoke(uint32_t token, enum fastota_decision reason);
+/* Local release only after fresh approval in READY. Read a new token for
+ * this decision. Another revocation invalidates it. The owner still checks
+ * FASTOTA_REBOOT before reset. This function never initiates a reset. */
+bool fastota_resume_reboot(uint32_t token);
+
 bool fastota_start(void);
 #ifdef CONFIG_FASTOTA_SIGNED_ENTRY
 // Optional normal-mode service. Only poll when the application can safely

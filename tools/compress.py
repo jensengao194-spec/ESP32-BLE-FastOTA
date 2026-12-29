@@ -10,11 +10,23 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "clients" / "deskto
 from fastota.image import Image, xz_wire
 
 
+def candidates(target, best):
+    yield xz_wire(target)
+    if not best:
+        return
+    yield xz_wire(target, 3, 1, 2)
+    yield xz_wire(target, 3, 0, 2)
+    # Run the extra searches only when preparing a sidecar offline.
+    # A reduced liblzma build may omit BT3.
+    for nice in (48, 64):
+        try:
+            yield xz_wire(target, bt3_nice=nice)
+        except lzma.LZMAError:
+            break
+
+
 def encode(target, best=False):
-    # RV32 code benefits from modeling 16-bit alignment.
-    # The optional search is offline and does not change the board decoder.
-    models = ((3, 1, 1), (3, 1, 2), (3, 0, 2)) if best else ((3, 1, 1),)
-    wire = min((xz_wire(target, *model) for model in models), key=len)
+    wire = min(candidates(target, best), key=len)
     if lzma.decompress(wire[4:], memlimit=4 << 20) != target.data:
         raise ValueError("XZ01 round trip failed")
     return b"XZ01" + target.sha + hashlib.sha256(wire).digest() + wire
@@ -25,7 +37,7 @@ def main():
     parser.add_argument("target", type=Path)
     parser.add_argument("--output-dir", type=Path)
     parser.add_argument("--best", action="store_true",
-                        help="compare three LZMA2 models and keep the smallest stream")
+                        help="try up to five LZMA2 settings offline and keep the smallest stream")
     args = parser.parse_args()
     image = Image.parse(args.target.read_bytes())
     sidecar = encode(image, best=args.best)

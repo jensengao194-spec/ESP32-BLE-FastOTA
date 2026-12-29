@@ -399,8 +399,10 @@ public final class Engine: NSObject, ObservableObject, CBCentralManagerDelegate,
     }
     private func consume(_ s: Status) throws {
         if s.state == .error || s.error != 0 {
-            let names = ["unknown","protocol","length","cancel/disconnect","flash","SHA-256","image","resources","boot"]
-            let zh = ["未知","协议","长度","取消或断开","闪存","摘要","镜像","资源","启动分区"]
+            let names = ["unknown","protocol","length","cancel/disconnect","flash","SHA-256","image","resources","boot",
+                         "missing or stale inputs","motion detected","power mode","insufficient power","device busy","device fault"]
+            let zh = ["未知","协议","长度","取消或断开","闪存","摘要","镜像","资源","启动分区",
+                      "状态缺失或过期","设备正在移动","电源模式不允许升级","供电不足","设备忙","设备故障"]
             let i = Int(s.error) < names.count ? Int(s.error) : 0
             throw Failure("Board error \(s.error) · \(names[i])", "设备错误 \(s.error) · \(zh[i])")
         }

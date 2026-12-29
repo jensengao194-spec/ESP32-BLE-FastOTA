@@ -62,12 +62,19 @@ def check_app(data, product, capacity):
     return image
 
 
-def bundle(outputs, profile):
+def bundle(outputs, profile, grouped_checksum=False):
     dedicated = profile == "fbl"
     root = outputs / profile
     bulk = profile == BULK_PROFILE
+    require(not grouped_checksum or bulk, "Grouped checksum requires --rv-bulk")
+    if grouped_checksum:
+        root /= "grouped-checksum"
     if bulk:
         root = root / "embedded"
+        if grouped_checksum:
+            flags = (root / "CMakeCache.txt").read_text().splitlines()
+            require(any(line.startswith("FASTOTA_BENCH_GROUP_CHECKSUM:") and line.endswith("=ON")
+                        for line in flags), "Grouped checksum was not enabled in this build")
     app = outputs / "application" if dedicated else root
     table = (root / "partition_table/partition-table.bin").read_bytes()
     table_check(table, dedicated)
@@ -132,6 +139,9 @@ def bundle(outputs, profile):
            "Use this bundle's bootloader. Never send this app to a generic installation.\n"
            "仅限已验证的 4 MiB XMC-D，写入前核对 JEDEC 46 40 16，必须使用配套引导程序。\n"
            if bulk else "")
+        + ("Preview with grouped image checksum in the application. Original ESP-IDF bootloader.\n"
+           "本预览版在应用中分组计算镜像校验和，引导程序保留 ESP-IDF 原实现。\n"
+           if grouped_checksum else "")
         + ("BF01 +18 dBm request. Check RF limits, antenna and supply before use.\n"
            "本包会为 BF01 反向连接请求 +18 dBm，使用前请核对天线、供电和当地射频限制。\n"
            if tx18 else "")
@@ -151,7 +161,8 @@ def bundle(outputs, profile):
     return content
 
 
-def package(build_root, output, idf, rv_bulk=False):
+def package(build_root, output, idf, rv_bulk=False, grouped_checksum=False):
+    require(not grouped_checksum or rv_bulk, "Grouped checksum requires --rv-bulk")
     notices = {"LICENSE": (ROOT / "LICENSE").read_bytes(), "NOTICE.md": (ROOT / "NOTICE.md").read_bytes(),
                "licenses/xz-embedded/COPYING": (ROOT / "firmware/components/fastota/xz/COPYING").read_bytes()}
     for source in IDF_NOTICES:
@@ -159,10 +170,11 @@ def package(build_root, output, idf, rv_bulk=False):
     output.mkdir(parents=True, exist_ok=True)
     variants = (BULK_PROFILE,) if rv_bulk else ("embedded", "minimal", "fbl")
     for variant in variants:
-        files = {**bundle(build_root, variant), **notices}
+        files = {**bundle(build_root, variant, grouped_checksum), **notices}
         manifest = "".join(f"{hashlib.sha256(v).hexdigest()}  {k}\n" for k, v in sorted(files.items()))
         files["SHA256SUMS"] = manifest.encode("utf-8")
-        dest = output / ("FastOTA-C3-" + variant + ".zip")
+        suffix = "-grouped" if grouped_checksum else ""
+        dest = output / ("FastOTA-C3-" + variant + suffix + ".zip")
         with zipfile.ZipFile(dest, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as archive:
             for name, payload in sorted(files.items()):
                 archive.writestr(name, payload)
@@ -177,7 +189,10 @@ if __name__ == "__main__":
     p.add_argument("--build-root", type=Path, default=ROOT / "build")
     p.add_argument("--output", type=Path, default=ROOT / "dist")
     p.add_argument("--rv-bulk", action="store_true", help="package only the qualified XMC-D preview")
+    p.add_argument("--grouped-checksum", action="store_true", help="package the isolated --rv-bulk verifier build")
     args = p.parse_args()
+    if args.grouped_checksum and not args.rv_bulk:
+        p.error("--grouped-checksum requires --rv-bulk")
     if not os.getenv("IDF_PATH"):
         sys.exit("Activate ESP-IDF v6.0.2 so the correct third-party licenses can be included.")
-    package(args.build_root, args.output, Path(os.environ["IDF_PATH"]), args.rv_bulk)
+    package(args.build_root, args.output, Path(os.environ["IDF_PATH"]), args.rv_bulk, args.grouped_checksum)

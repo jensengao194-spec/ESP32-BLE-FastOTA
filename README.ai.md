@@ -18,7 +18,13 @@
 
 ## Build and test
 
-The [small source kit](https://github.com/jensengao194-spec/ESP32-BLE-FastOTA/releases/download/v1.3.0-rc.4/FastOTA-ESP-IDF.zip) includes the receiver, example, command-line sender and offline tests. Extract it or use a shallow checkout. Run from its root after activating ESP-IDF v6.0.2. Host sanitizer tests use a POSIX shell, Clang or GCC, zlib and, on Linux, OpenSSL development headers. The optional SG01 tests use Python `cryptography`.
+**产品条件检查（RC5）** · 先读[条件检查说明](docs/conditions.md)。使用产品本地可信信号，在应用和 FBL 每次启动时注册 `fastota_set_guard()`。需要强制检查时开启 `CONFIG_FASTOTA_REQUIRE_GUARD=y`。保留原鉴权、按键和回滚。车速、Power Mode、供电及超时阈值由产品定义，输入不可信时拒绝。测试首次擦写前拒绝、校验后禁止选区、READY 后推迟复位，以及断连和漏注册。RC5 源码包包含回调接口和示例。请按产品条件实现并重新编译。
+
+For product interlocks, build from current source and follow [the guard guide](docs/conditions.md#english). Register on every boot, including the loader. Never invent signal values or infer permission from the sender. Keep authentication, local approval and rollback intact. Test refusal before erase, before slot selection, reset deferral, disconnect and missing registration.
+
+**运行中撤销** · 信号变化时由本地监控任务捕获 `fastota_guard_token()` 并及时调用 `fastota_revoke()`。提交前终止本次请求。提交开始后锁住软件复位，恢复时在 READY 重新取号并由本地批准 `fastota_resume_reboot()`。不要跨重启存储编号，也不接受上位机代替设备解除联锁。新接口无需密钥。
+
+The [small source kit](https://github.com/jensengao194-spec/ESP32-BLE-FastOTA/releases/download/v1.3.0-rc.5/FastOTA-ESP-IDF.zip) includes the receiver, example, command-line sender and offline tests. Extract it or use a shallow checkout. Run from its root after activating ESP-IDF v6.0.2. Host sanitizer tests use a POSIX shell, Clang or GCC, zlib and, on Linux, OpenSSL development headers. The optional SG01 tests use Python `cryptography`.
 
 以下命令只在本地构建和模拟。先激活 ESP-IDF v6.0.2 环境，进入解压后的源码根目录。最后一条使用模拟设备，无需连接开发板。
 
@@ -48,11 +54,17 @@ python3 tools/verify_firmware.py dist/FastOTA-C3-rv-bulk-xmc-d.zip
 TEST_RV_BULK=1 sh tests/receiver/run.sh build/rv-bulk-xmc-d/embedded/fastota_xmcd.bin
 ```
 
-### Android BF01 and TX18
+### Android BF01, BF02 and TX18
 
-RC4 preselects channels on the initial connection and checks the actual connection interval. Leave the controller power at its default unless the target setup is qualified for +18 dBm. To reproduce the TX18 profile in a separate output directory, use the [TX18 build commands](https://github.com/jensengao194-spec/ESP32-BLE-FastOTA/blob/v1.3.0-rc.4/docs/installation.md#bf01-tx18). The same [Android APK](https://github.com/jensengao194-spec/ESP32-BLE-FastOTA/releases/download/v1.3.0-rc.4/FastOTA-Android-1.3.0-rc.4-debug.apk) supports either power profile.
+Use the matching Android and receiver builds from the [RC5 prerelease](https://github.com/jensengao194-spec/ESP32-BLE-FastOTA/releases/tag/v1.3.0-rc.5) or build both from the same tag. Leave link preparation enabled. Both links must expose BF01 and [BF02](docs/protocol.md#bf02-for-medium-xz01-images) before using the combined header on XZ01 payloads of 128 to <512 KiB. Older clients and receivers use the standard handshake for that range.
 
-保持默认功率即可使用 BF01。仅在确定硬件和使用环境允许时启用 [TX18](https://github.com/jensengao194-spec/ESP32-BLE-FastOTA/blob/v1.3.0-rc.4/docs/installation.zh-CN.md#bf01-tx18)。记录固件和传输字节数，将预热与首次使用分组。用原固件字节数除以 BEGIN 到 READY 毫秒数报告有效 kB/s，用压缩字节数除以数据段毫秒数报告蓝牙速度。报告平均值、最快单次和总次数。
+可用 `python3 tools/compress.py app.bin --best` 预制整包。只发与原镜像匹配、通过校验且更小的侧包。优先保留接收缓冲，避免在板端启用需要另一套历史数据的过滤器。不要把调试台架的自动确认带到产品中。
+
+RC5 preselects channels on the initial connection and checks the actual connection interval. Leave the controller power at its default unless the target setup is qualified for +18 dBm. To reproduce the TX18 profile in a separate output directory, use the [TX18 build commands](https://github.com/jensengao194-spec/ESP32-BLE-FastOTA/blob/v1.3.0-rc.5/docs/installation.md#bf01-tx18). The same [Android APK](https://github.com/jensengao194-spec/ESP32-BLE-FastOTA/releases/download/v1.3.0-rc.5/FastOTA-Android-1.3.0-rc.5-debug.apk) supports either power profile.
+
+默认功率即可使用 BF01 和 BF02。仅在确定硬件和使用环境允许时启用 [TX18](https://github.com/jensengao194-spec/ESP32-BLE-FastOTA/blob/v1.3.0-rc.5/docs/installation.zh-CN.md#bf01-tx18)。记录固件和传输字节数，将预热与首次使用分组。用原固件字节数除以 BEGIN 到 READY 毫秒数报告有效 kB/s，用压缩字节数除以数据段毫秒数报告蓝牙速度。报告平均值、最快单次和总次数。
+
+用 `python3 bench/airtime.py 1550184 --interval-us 37500` 估算 BF01 双向 2M 理想数据时间。按自己的压缩载荷替换字节数。上方命令使用原版 IDF 校验循环。复现 RC5 的两个预编译包时，[IDF 6.0.2 分组校验](firmware/experiments/grouped-checksum/README.md)需在构建和打包时分别加 `--grouped-checksum`，打包输出为 `FastOTA-C3-rv-bulk-xmc-d-grouped.zip`。该选项只适用于已验证的 XMC-D RB01 配置，保留所有校验和 IDF 选区流程。
 
 For an offline XMC-D check, extract the default and TX18 release archives under `clients/desktop/default/` and `clients/desktop/tx18/` in a disposable copy of the source kit. The simulator derives its product from the running image. Do not change product checks to make a different board pass.
 

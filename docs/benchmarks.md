@@ -2,11 +2,30 @@
 
 [Results as CSV](../bench/results) · [Recalculate the results](../bench/report.py) · [Installation](installation.md)
 
-**1.99 MB in 10.9854 seconds on average** over ten full BLE updates. These are engineering measurements on a single board. Results depend on the image, the phone, the flash and radio conditions. Run `python3 bench/report.py` to recalculate the Android headline from the CSV files.
+These are engineering measurements on one board. Results depend on the image, the phone, the flash and radio conditions. Run `python3 bench/report.py` to recalculate the Android numbers from the CSV files. The [current poster](#reading-the-super-mini-poster) combines RC5 Android results with earlier Mac measurements. The [RC4 ten-run series](#android-bf01-full-image-tests) is preserved below.
+
+## Android RC5 benchmarks
+
+The [46 runs](../bench/results/ble-android-rc5.csv) include tuning, fallback and alternative encoders. Each row records a complete transfer. The two final sets below use prebuilt XZ01 files, grouped application checksums and an overlapping first erase. They use all five runs per size in the `overlap` group, including the follow-up trials.
+
+| Image | Application → wire (B) | Mean BEGIN → READY | Fastest | BLE data | Effective application |
+|---|---:|---:|---:|---:|---:|
+| Real application · BF02 | 676,752 → 344,788 | 3.5156 s | 3.500 s | 102.19 kB/s | 192.50 kB/s |
+| Application with four PNGs · BF01 | 1,987,472 → 1,550,184 | 10.7126 s | 10.588 s | 148.17 kB/s | 185.53 kB/s |
+
+BLE data uses compressed bytes from RECEIVE to the final cumulative ACK. Effective throughput uses application bytes from BEGIN to READY. Both rates divide total bytes by total elapsed time. The fastest single run on the larger image reached 149.88 kB/s during data transfer and 187.71 kB/s effective. Mean Start → READY was 3.5296 and 10.7252 s. Including connection and the file-selection simulation, the means were 8.1192 and 15.2536 s.
+
+The Android test Activity and instrumented ESP32-C3 Super Mini shared the production transfer code. The phone and 4 MiB XMC-D board stayed in place. The final groups used TX18, RF01 profile 1, 2M in both directions, DLE 251 and MTU 498. The board started its first scheduled 64 KiB erase 45–49 ms before DATA, after local approval and the installation guard. Each run started with 0xA5 in the spare slot. The bench allowed only the two expected image hashes. It checked the active slot, target image and both OTA records over USB and logged both guard decisions. Automatic reboot was off. The public demo requires local confirmation. These times exclude offline compression, connection setup, human approval, first boot and rollback.
+
+The two earlier small-image baseline runs averaged 3.7765 s. With the updated decoder and grouped checksum the mean was 3.6785 s, then 3.5858 s with BF02. On the large image, BF01 remained in use and the five pre-overlap runs averaged 10.9330 s. Radio conditions varied between groups. Only the observed 45–49 ms lead measures the overlap directly.
+
+The offline BT3 search saved 300 and 1,024 wire bytes with the same 80 KiB FIFO. The four trials did not show a repeatable time saving. A lab-only RISC-V BCJ filter with a 64 KiB dictionary cut the FIFO to 48 KiB. Its large-image times were 11.893 and 12.158 s, with the second on profile 0. The receiver keeps the original LZMA2-only format. The separate copy-loop experiment also stayed out of the build. Missing counters in the CSV indicate uninstrumented builds.
+
+最终两组各 5 次。真实固件平均 **3.516 秒**，含四张 PNG 的整包平均 **10.713 秒**，大包 5 次全部低于 11 秒。测速从 BEGIN 到 READY，台架使用预先核对的镜像摘要自动确认，未计入建链、预压缩、人工按键和重启。46 次均通过 USB 回读及启动记录检查，新应用首次启动和回滚未在本轮测试。两种更高压缩比方案都没表现出稳定的总时长优势。BT3 仅作为离线制包候选，BCJ 未启用。
 
 ## Android BF01 full-image tests
 
-**180.92 kB/s average effective speed** comes from 10 × 1,987,472 application bytes over 109,854 ms. The quickest run took 10,856 ms, or **183.08 kB/s**. Neither number describes the BLE payload rate.
+In RC4, **180.92 kB/s average effective speed** comes from 10 × 1,987,472 application bytes over 109,854 ms. The quickest run took 10,856 ms, or **183.08 kB/s**. Neither number describes the BLE payload rate.
 
 The first five warm transfers averaged **10.9884 s** from BEGIN to READY. We then cleared only the test app's channel history, started once immediately, and let Android learn from that transfer. The next five warm transfers used the same settings and averaged **10.9824 s**. [All 25 fixed-profile runs](../bench/results/ble-android-bf01.csv) include three earlier development cohorts. The first-use test and tuning trials are separate.
 
@@ -24,20 +43,20 @@ Each inactive slot started filled with 0xA5. The controlled receiver checked the
 
 同一份 1,987,472 字节整包压成 1,550,184 字节，手机和板子保持原位。两组各 5 次，合计 BEGIN 到 READY 平均 **10.9854 秒**，点击开始到 READY 平均 **10.9992 秒**，共 5 次低于 11 秒。没有历史记录且立即开始时，点击到 READY 为 12.831 秒。台架按预先核对的镜像摘要确认，10 次均回读完整镜像并核对启动记录。结果不包含人工按键等待、首次启动或带载运行。
 
-### Reading the Super Mini poster
+## Reading the Super Mini poster
 
-The [poster](images/fastota-esp32-c3-super-mini.png) uses the [Android BF01 series](../bench/results/ble-android-bf01.csv), [two additional Android checks](../bench/results/ble-android-rc4-controls.csv) and the [earlier Mac runs](../bench/results/ble-full-android-macos.csv). Both platforms used the same two prepared images. The Mac tests predate TX18. The real application used the standard two-part header because its compressed size was below the 512 KiB BF01 threshold.
+The [bilingual poster](images/fastota-esp32-c3-super-mini.png) uses the ten final Android runs in the [RC5 dataset](../bench/results/ble-android-rc5.csv) and the [earlier Mac runs](../bench/results/ble-full-android-macos.csv). Both senders used the same images and XZ01 files. The Mac tests predate TX18.
 
 | Image and sender | Original → XZ01 (bytes) | Sample | BEGIN → READY | BLE data (kB/s) | Effective app (kB/s) |
 |---|---|---|---:|---:|---:|
-| Real app · Android | 676,752 → 344,788 | 1 run | 3.750 s | 97.76 | 180.47 |
+| Real app · Android | 676,752 → 344,788 | Mean of 5 warm runs | 3.516 s | 102.19 | 192.50 |
 | Real app · macOS | 676,752 → 344,788 | 1 earlier run | 3.735 s | 97.84 | 181.19 |
-| Test app · Android | 1,987,472 → 1,550,184 | 10 warm runs | 10.985 s | 144.88 | 180.92 |
+| Test app · Android | 1,987,472 → 1,550,184 | Mean of 5 warm runs | 10.713 s | 148.17 | 185.53 |
 | Test app · macOS | 1,987,472 → 1,550,184 | Median of 3 earlier runs | 16.494 s | 96.97 | 120.50 |
 
-The BLE column uses compressed bytes over the data phase. The app column uses original application bytes over BEGIN to READY. For ten Android runs, divide the sum of bytes by the sum of corresponding times. For earlier Mac runs, use the median of each column. The separate first-use check took 11.532 s from BEGIN to READY and 12.831 s from tapping Start.
+BLE data uses compressed bytes over the data phase. Effective throughput uses the original size over BEGIN to READY. Android rates use total bytes divided by total time for each size. For Mac, the test image uses the median of each column. The RC4 first-use result of 12.831 s from tapping Start appears only in the historical series.
 
-海报的 **180.92 kB/s** 是整包有效均速，计算方法为 10 份原固件总字节数除以 10 次升级总毫秒数。最快一次为 **183.08 kB/s**。实际压缩数据在蓝牙上传输的均速为 **144.88 kB/s**。Mac 使用此前同一镜像的结果。每次计时从 BEGIN 到 READY，回读与选区已计入，重启和手动按键等待未计入。单独的首次使用测试点击到 READY 为 12.831 秒。
+海报中的安卓成绩取 RC5 最终两组，真实应用和测试固件各 5 次。1.99 MB 整包平均有效速度 **185.53 kB/s**，最快一轮 **187.71 kB/s**，压缩数据在蓝牙上传输的均速为 **148.17 kB/s**。Mac 成绩为早期同镜像实测，真实应用 1 次，测试固件取 3 次的中位数。
 
 ## Android preflight with RF01
 
@@ -221,6 +240,17 @@ The radio file contains 150 RAM-only samples from six sweeps, including nine CoC
 Program and erase rates divide total affected bytes by measured SDK call time. Erasing and writing are serialized on one flash chip. Individual timings can include scheduler and suspension time. Cache-off intervals can stall radio work. Flash suspend can increase the duration of a flash call while reducing the overall update time. The radio controller, queued input, decoder and flash writer overlap in time. Adding their elapsed times would double count. These figures depend on the flash model and its previous contents. They are not rated chip maxima.
 
 ## What would 12 s raw or 5 s compressed require?
+
+For the 1,550,184-byte BF01 payload, run `python3 bench/airtime.py 1550184 --interval-us 37500`.
+There are 3,138 full writes and one 12-byte tail. With no MIC and only empty responses,
+6,276 full and one partial LL payload take **8.736660 s** of ideal continuous exchange cycles.
+At a fixed 37.5 ms, 26 full exchanges per event would yield **171.25 kB/s**, about **9.052 s**
+at steady state. The link actually changes intervals. This model excludes event scheduling
+losses, acknowledgements carrying Status, interference, retries, transfer setup, drain and
+final selection. Compare it with the measured **compressed** data leg. The reconstructed
+firmware rate and the 2 Mbit/s PHY rate describe different quantities.
+See the [Bluetooth Core Link Layer](https://www.bluetooth.com/wp-content/uploads/Files/Specification/HTML/Core-54/out/en/low-energy-controller/link-layer-specification.html)
+for packet framing and inter-frame spacing.
 
 For an unencrypted 2M link, a 251-byte LL payload plus framing takes about 1,048 µs. The empty return packet takes 44 µs and the two interframe spaces add 300 µs. An ideal exchange takes 1,392 µs. After the L2CAP and ATT headers there are 244 value bytes, or 243 FT01 bytes. A continuously busy link would give about **174.6 kB/s** of FT01 data. With two full PDUs per 494-byte write this becomes **177.4 kB/s**. At six full exchanges per 8.75 ms event the corresponding scheduling estimates are 166.6 and 169.4 kB/s. They ignore retries, host limits, reverse traffic, setup and flash verification. See [the packet timing calculation](https://novelbits.io/bluetooth-5-speed-maximum-throughput/) and [Espressif's NimBLE throughput example](https://github.com/espressif/esp-idf/blob/master/examples/bluetooth/nimble/throughput_app/README.md), which reports roughly 1.34 Mbit/s on C3 with 2M PHY in its own reference setup.
 

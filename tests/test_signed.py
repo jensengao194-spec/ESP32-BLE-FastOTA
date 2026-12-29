@@ -87,6 +87,31 @@ class SignedTests(unittest.IsolatedAsyncioTestCase):
             await sg.request(peer, self.key, self.image)
         self.assertFalse(peer.frames)
 
+    async def test_denied_handoff(self):
+        class Denied(Peer):
+            async def write_gatt_char(self, *args, **kwargs):
+                await super().write_gatt_char(*args, **kwargs)
+                self.connected = True  # refused entry leaves the application running
+
+            def status(self):
+                status = bytearray(super().status())
+                if len(self.frames) == 6:
+                    status[1:3] = bytes((7, 11))
+                return bytes(status)
+
+        peer = Denied(b"SG01" + self.challenge)
+
+        @contextlib.asynccontextmanager
+        async def connect(address):
+            self.assertEqual(address, "selected")
+            yield peer
+
+        with patch.object(sg, "connect", connect):
+            with self.assertRaisesRegex(RuntimeError, "Board error 11: power mode"):
+                await sg.update("selected", self.key, self.image)
+        self.assertEqual(len(peer.frames), 6)
+        self.assertFalse(peer.commands)
+
     async def test_handoff(self):
         for expected in (False, True):
             board = Peer(b"FB01" + (self.challenge if expected else bytes(16)))

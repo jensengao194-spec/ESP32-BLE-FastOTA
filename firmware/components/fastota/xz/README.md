@@ -8,3 +8,8 @@ On ESP32-C3, three hot functions use IRAM and the XZ CRC interface is
 implemented by the ROM CRC32 function in `../fastota_crc32.c`. Host tests
 link the upstream portable `xz_crc32.c` instead. CRC32 parameters and wire
 data are identical.
+
+On the RV bulk build the symbol loop keeps its range, code and input cursor
+local and writes them back at the end of each call, including on a rejected
+match distance. It uses the same dictionary allocation, history bounds,
+stream checksum and XZ01 format. This also works with older senders.

@@ -284,10 +284,15 @@ final class Protocol {
     static boolean canPair(boolean fast,int mode,int size,int mtu,int preview) {
         return fast && mode==XZ01 && size>=512*1024 && mtu>=157 && preview==134;
     }
+    static boolean canPairShort(boolean bothLinks,boolean fast,int mode,int size,int mtu,int preview) {
+        return bothLinks && fast && mode==XZ01 && size>=128*1024 && size<512*1024 &&
+                mtu>=157 && preview==134;
+    }
     static byte[] pairedHeader(byte[] first,byte[] tail) {
-        require(first.length==20 && (first[0]&255)==0x8a && tail.length==134 && tail[0]==2,Fault.STATUS);
+        require(first.length==20 && (first[0]&255)==0x8a && u32(first,1)>=128*1024 &&
+                tail.length==134 && tail[0]==2,Fault.STATUS);
         byte[] both=Arrays.copyOf(first,154);
-        both[0]=(byte)0x8b;
+        both[0]=(byte)(u32(first,1)<512*1024?0x8c:0x8b);
         System.arraycopy(tail,0,both,20,tail.length);
         return both;
     }

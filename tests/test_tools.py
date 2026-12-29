@@ -1,9 +1,11 @@
 """Offline packing tests. Fixtures exercise both layouts and are not bootable."""
 import hashlib
+import lzma
 import struct
 import subprocess
 import sys
 import unittest
+from unittest.mock import patch
 from dataclasses import replace
 from pathlib import Path
 
@@ -49,6 +51,18 @@ class ToolTests(unittest.TestCase):
              ("sdkconfig.defaults", "sdkconfig.xmc-d", "sdkconfig.rv-bulk")])
         self.assertNotIn("CONFIG_FASTOTA_RV_TX18=y", defaults)
 
+    def test_grouped_checksum_requires_explicit_bulk(self):
+        with self.assertRaisesRegex(ValueError, "RB01"):
+            build_firmware.build("embedded", Path("."), grouped_checksum=True)
+        with self.assertRaisesRegex(ValueError, "requires --rv-bulk"):
+            factory.bundle(Path("."), "embedded", grouped_checksum=True)
+        for command in ([build_firmware.__file__, "embedded", "--grouped-checksum"],
+                        [build_firmware.__file__, "embedded", "--bench-group-checksum"],
+                        [factory.__file__, "--grouped-checksum"]):
+            result = subprocess.run([sys.executable, *command], capture_output=True, text=True, timeout=10)
+            self.assertEqual(result.returncode, 2)
+            self.assertIn("--grouped-checksum requires --rv-bulk", result.stderr)
+
     def test_layout_swap_and_corrupt_table(self):
         for test in (True, False):
             data = partition_blob(test)
@@ -88,6 +102,17 @@ class ToolTests(unittest.TestCase):
             self.assertEqual(xz_sidecar(fxz, self.new, self.caps).code, 10)
             with self.assertRaises(ValueError):
                 xz_sidecar(fxz, self.old, self.caps)
+
+    def test_offline_match_search(self):
+        ordinary = compress.xz_wire(self.new)
+        choices = list(compress.candidates(self.new, True))
+        self.assertEqual(list(compress.candidates(self.new, False)), [ordinary])
+        self.assertIn(len(choices), (3, 5))
+        self.assertEqual(compress.encode(self.new, True)[68:], min(choices, key=len))
+        for wire in choices:
+            self.assertEqual(lzma.decompress(wire[4:], memlimit=4 << 20), self.new.data)
+        with patch.object(compress, "xz_wire", side_effect=[*choices[:3], lzma.LZMAError()]):
+            self.assertEqual(compress.encode(self.new, True)[68:], min(choices[:3], key=len))
 
 
 if __name__ == "__main__":

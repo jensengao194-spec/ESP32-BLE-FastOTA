@@ -47,9 +47,9 @@ The board advertises codec capabilities, base identity and slot capacity. The ho
 Run `fastota-cli --check-backend` or `python -m fastota --check-backend` to load the native scanner and client classes. This can identify an incomplete WinRT, BlueZ or CoreBluetooth installation without accessing the radio. An adapter, OS permissions, device discovery and a live transfer still need separate checks. A full system font such as Noto Sans CJK helps display arbitrary file names.
 
 
-The CLI simulator and unit suite need only the Python standard library. Normal simulation works without Bleak. Only the explicit `--check-backend` diagnostic also loads the native backend during packaging. The synthetic image is for testing the file format and cannot boot. The simulator defaults to `fastota_demo`. Use `--simulate-base old.bin` to set the running image and its product name. The target must have the same product. For an offline XMC-D check, extract the two RC4 archives into separate directories and use the example below.
+The CLI simulator and unit suite need only the Python standard library. Normal simulation works without Bleak. Only the explicit `--check-backend` diagnostic also loads the native backend during packaging. The synthetic image is for testing the file format and cannot boot. The simulator defaults to `fastota_demo`. Use `--simulate-base old.bin` to set the running image and its product name. The target must have the same product. For an offline XMC-D check, extract the two RC5 archives into separate directories and use the example below.
 
-离线模拟默认使用 `fastota_demo`。用 `--simulate-base` 指定模拟设备的当前应用后，模拟器从该镜像读取项目名。测试 XMC-D 时，将 RC4 默认功率版和 TX18 版分别解压到 `default/` 和 `tx18/`。模拟只检查镜像及协议，不能测量射频性能。
+离线模拟默认使用 `fastota_demo`。用 `--simulate-base` 指定模拟设备的当前应用后，模拟器从该镜像读取项目名。测试 XMC-D 时，将 RC5 默认功率版和 TX18 版分别解压到 `default/` 和 `tx18/`。模拟只检查镜像及协议，不能测量射频性能。
 
 ```sh
 python -m unittest discover -s tests -v

@@ -115,6 +115,9 @@ static void maintenance(void) {
 
 void app_main(void) {
     ESP_ERROR_CHECK(esp_task_wdt_add(NULL));
+    // Products register fastota_set_guard() here on EVERY boot, including
+    // recovery. Keep the signal source available while running the loader.
+    // See examples/conditions/vehicle_guard.h. This demo has no vehicle bus.
 #ifndef CONFIG_FASTOTA_DEDICATED
     unsigned resets = fastota_watchdog_boot();
     recovery = resets >= FASTOTA_WATCHDOG_LIMIT;
@@ -166,7 +169,7 @@ void app_main(void) {
             if (enter || (began >= 0 && milliseconds() - began >= 1200)) {
                 vTaskDelay(pdMS_TO_TICKS(40));
                 if (!down() && !fastota_enter_fbl())
-                    puts("FastOTA entry refused. Check the active slot and trial state.");
+                    puts("FastOTA entry refused. Check operating conditions, slot and trial state.");
             }
             began = -1;
         }

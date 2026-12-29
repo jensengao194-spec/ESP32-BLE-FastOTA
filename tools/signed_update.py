@@ -80,8 +80,20 @@ async def update(address, key, image):
         challenge, slot = await request(port, key, image)
         # The signed receiver restarts after the last ATT response. Never replay the ticket.
         async with asyncio.timeout(10):
+            ticks = 0
             while port.connected:
                 await asyncio.sleep(0.1)
+                ticks += 1
+                # A denied request leaves the application running. Read the
+                # reason only if the usual 300 ms handoff did not disconnect.
+                if port.connected and ticks % 5 == 0:
+                    try:
+                        raw = await port.read(4)
+                    except Exception:
+                        if not port.connected:
+                            break
+                        raise
+                    Status.parse(raw).check_error()
     print("Waiting for the same board in update mode", flush=True)
     async with asyncio.timeout(45) as timer:
         # Reconnect by exact ID and verify the per-boot handoff before any BEGIN.

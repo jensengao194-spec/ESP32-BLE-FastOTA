@@ -304,17 +304,21 @@ def _read_bounded(path, maximum):
     return data
 
 
-def xz_wire(image, lc=3, lp=1, pb=1):
+def xz_wire(image, lc=3, lp=1, pb=1, *, bt3_nice=None):
     """Encode one CRC32/LZMA2 stream with a C3-compatible dictionary."""
 
+    options = {
+        "id": lzma.FILTER_LZMA2, "preset": 9, "dict_size": XZ_MAX_DICT,
+        "lc": lc, "lp": lp, "pb": pb,
+    }
+    if bt3_nice is not None:
+        # Encoder-only choice. Keep the on-device filter and memory limit.
+        options.update(mf=lzma.MF_BT3, nice_len=bt3_nice)
     stream = lzma.compress(
         image.data,
         format=lzma.FORMAT_XZ,
         check=lzma.CHECK_CRC32,
-        filters=[{
-            "id": lzma.FILTER_LZMA2, "preset": 9, "dict_size": XZ_MAX_DICT,
-            "lc": lc, "lp": lp, "pb": pb,
-        }],
+        filters=[options],
     )
     return struct.pack("<I", len(image.data)) + stream
 

@@ -2,15 +2,15 @@
 
 [English](README.md) · [简体中文](README.zh-CN.md) · **日本語** · [Español](README.es.md) · [Deutsch](README.de.md)
 
-[ダウンロード](https://github.com/jensengao194-spec/ESP32-BLE-FastOTA/releases/latest) · [初期設定](docs/installation.md) · [実測条件](docs/benchmarks.md) · [通信仕様](docs/protocol.md) · [AI 導入ガイド](README.ai.md) · [Android RC4 · XMC-D](https://github.com/jensengao194-spec/ESP32-BLE-FastOTA/releases/tag/v1.3.0-rc.4)
+[ダウンロード](https://github.com/jensengao194-spec/ESP32-BLE-FastOTA/releases/latest) · [初期設定](docs/installation.md) · [実測条件](docs/benchmarks.md) · [通信仕様](docs/protocol.md) · [AI 導入ガイド](README.ai.md) · [Android RC5 · XMC-D](https://github.com/jensengao194-spec/ESP32-BLE-FastOTA/releases/tag/v1.3.0-rc.5)
 
-**1.99 MB の全体更新が平均 11 秒未満**
+**1.99 MB の全体更新、5 回すべて 11 秒未満**
 
-Android から ESP32-C3 への BLE 更新を接続準備後に 10 回測定しました。BEGIN から READY まで平均 **10.9854 秒**、元のファームウェア容量に換算した実効速度は平均 **180.92 kB/s**、最速の 1 回は **183.08 kB/s** です。11 秒未満は 10 回中 5 回でした。
+Android と ESP32-C3 の BLE 接続を準備し、2 種類のファームウェアを 5 回ずつ更新しました。BEGIN から READY までの平均は実用アプリが **3.516 秒**、画像入りのテスト版が **10.713 秒** でした。テスト版の最短は **10.588 秒**。圧縮データの平均転送速度は **148.17 kB/s**、元のサイズで計算した実効速度は平均 **185.53 kB/s**、最高 **187.71 kB/s** です。事前圧縮、接続、手動確認、再起動の時間は含みません。Mac は以前の測定値です。
 
-![FastOTA · ESP32-C3 Super Mini · Android TX18 · 1.99 MB の全体更新が平均 11 秒未満](docs/images/fastota-esp32-c3-super-mini.png)
+![FastOTA · ESP32-C3 Super Mini · Android TX18 · 1.99 MB の全体更新、5 回すべて 11 秒未満](docs/images/fastota-esp32-c3-super-mini.png)
 
-TX18 は検証済みの 4 MiB XMC-D（JEDEC `46 40 16`）用の実験版です。アンテナ、電源、地域の無線規制を確認してください。 [測定条件](docs/benchmarks.md#android-bf01-full-image-tests)
+TX18 は検証済みの 4 MiB XMC-D（JEDEC `46 40 16`）用の実験版です。アンテナ、電源、地域の無線規制を確認してください。 [測定条件](docs/benchmarks.md#android-rc5-benchmarks)
 
 最初に USB で FastOTA を書き込むと、次回からはパソコンやスマートフォンで ESP32-C3 を更新できます。アプリの `.bin` を一つ選び、**自動圧縮**のまま送信します。受信側は空いているスロットに書き込み、検証後に起動先を切り替えます。Wi-Fi は不要です。
 

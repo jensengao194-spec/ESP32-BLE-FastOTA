@@ -6,6 +6,8 @@ void simulate_restart(void) {
     assert(listening && !writer.open);
     free(ring);
     ring = NULL;
+    product_guard = NULL;
+    guard_context = NULL;
     listening = false;
     synced = false;
     memset(&s, 0, sizeof s);

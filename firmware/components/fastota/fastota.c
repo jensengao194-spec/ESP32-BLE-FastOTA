@@ -71,10 +71,40 @@ static const esp_partition_t *target, *base;
 static uint32_t base_size;
 static uint8_t identity[36] = {'D', 'P', '0', '1'};
 static uint8_t *ring;
+static fastota_guard_fn product_guard;
+static void *guard_context;
+
+bool fastota_set_guard(fastota_guard_fn guard, void *context) {
+    if (!guard || product_guard || ring || xPortInIsrContext())
+        return false;
+    guard_context = context;
+    product_guard = guard;
+    return true;
+}
+
+static uint8_t denial_code(enum fastota_decision decision) {
+    return decision >= FASTOTA_DENY_UNKNOWN && decision <= FASTOTA_DENY_FAULT
+               ? (uint8_t)decision : FASTOTA_DENY_UNKNOWN;
+}
+
+static uint8_t guard_error(enum fastota_checkpoint point) {
+    if (!product_guard) {
+#ifdef CONFIG_FASTOTA_REQUIRE_GUARD
+        return FASTOTA_DENY_UNKNOWN;
+#else
+        return 0; /* Preserve existing applications without a product policy. */
+#endif
+    }
+    enum fastota_decision decision = product_guard(point, guard_context);
+    return decision == FASTOTA_ALLOW ? 0 : denial_code(decision);
+}
+
 static uint8_t running_slot;
 static portMUX_TYPE mux = portMUX_INITIALIZER_UNLOCKED;
 static struct {
     uint32_t epoch, total, written, accepted, processed;
+    uint32_t guard_token;
+    bool reboot_held;
 #ifdef CONFIG_FASTOTA_BATCH_ACK
     uint32_t announced;
     int64_t announced_at;
@@ -96,6 +126,19 @@ static struct {
     bool subscribed, dirty, displayed, committing, compressed, delta, compact, xz, fast;
     int64_t deadline, last_packet;
 } s = {.conn = BLE_HS_CONN_HANDLE_NONE, .payload = 16};
+#ifdef CONFIG_FASTOTA_SIGNED_ENTRY
+#include "signed_entry.h"
+#endif
+
+/* Independent of the writer epoch. A hold can invalidate an outstanding
+ * restart decision even while IDF is finishing a synchronous selection. */
+static void renew_guard_locked(void) {
+    static uint32_t serial;
+    if (++serial == 0)
+        ++serial;
+    s.guard_token = serial;
+}
+
 static struct {
     bool open;
     esp_ota_handle_t handle;
@@ -181,6 +224,13 @@ static void fail_locked(uint8_t error) {
     if (s.committing || s.state == FASTOTA_READY || s.state == FASTOTA_ERROR)
         return;
     ++s.epoch;
+    s.guard_token = 0;
+    s.reboot_held = false;
+#ifdef CONFIG_FASTOTA_SIGNED_ENTRY
+    grant_active = false; /* Even an incomplete or cancelled BEGIN spends the grant. */
+    if (listening)
+        collected = 7; /* Reconnect for a fresh challenge. */
+#endif
     s.error = error;
     memset(s.digest, 0, sizeof s.digest);
     transition_locked(FASTOTA_ERROR, 0);
@@ -234,9 +284,47 @@ bool fastota_approve(const uint8_t digest[32]) {
 }
 void fastota_cancel(void) {
     portENTER_CRITICAL(&mux);
-    if (s.state != FASTOTA_IDLE)
+    if (s.state != FASTOTA_IDLE || s.guard_token)
         fail_locked(ERR_CANCEL);
     portEXIT_CRITICAL(&mux);
+}
+
+uint32_t fastota_guard_token(void) {
+    if (xPortInIsrContext())
+        return 0;
+    portENTER_CRITICAL(&mux);
+    uint32_t token = s.guard_token;
+    portEXIT_CRITICAL(&mux);
+    return token;
+}
+
+bool fastota_revoke(uint32_t token, enum fastota_decision reason) {
+    if (!token || xPortInIsrContext())
+        return false;
+    portENTER_CRITICAL(&mux);
+    bool active = token == s.guard_token;
+    if (active) {
+        if (s.committing || s.state == FASTOTA_READY) {
+            s.reboot_held = true;
+            renew_guard_locked(); /* Invalidate even a pending local release. */
+        } else {
+            s.guard_token = 0;
+            fail_locked(denial_code(reason));
+        }
+    }
+    portEXIT_CRITICAL(&mux);
+    return active;
+}
+
+bool fastota_resume_reboot(uint32_t token) {
+    if (!token || xPortInIsrContext())
+        return false;
+    portENTER_CRITICAL(&mux);
+    bool held = token == s.guard_token && s.state == FASTOTA_READY && s.reboot_held;
+    if (held)
+        s.reboot_held = false;
+    portEXIT_CRITICAL(&mux);
+    return held;
 }
 
 static uint8_t addr_type;
@@ -245,9 +333,6 @@ static int gap_event(struct ble_gap_event *event, void *arg);
 #include "fastota_reverse.h"
 #endif
 
-#ifdef CONFIG_FASTOTA_SIGNED_ENTRY
-#include "signed_entry.h"
-#endif
 #if defined(CONFIG_FASTOTA_RV_BULK) && defined(CONFIG_FASTOTA_REVERSE)
 #include "fastota_bulk.h"
 
@@ -326,6 +411,7 @@ static int control_locked(const uint8_t *p, uint16_t n, int64_t now) {
 #ifdef CONFIG_FASTOTA_XZ
 #ifdef CONFIG_FASTOTA_RV_BULK
     case 0x8b: // BF01 single-write FT01/XZ01 header with bounded preview.
+    case 0x8c: // BF02 uses the same preview and ordered finish for shorter images.
 #endif
     case 10: case 0x8a:
 #endif
@@ -343,8 +429,12 @@ static int control_locked(const uint8_t *p, uint16_t n, int64_t now) {
         uint8_t mode = p[0] & 0x7f;
         bool paired = false;
 #ifdef CONFIG_FASTOTA_RV_BULK
-        if (p[0] == 0x8b) {
-            if (n != 42 + HEADER_BYTES || p[20] != 2 || get32(p + 1) < 512u * 1024)
+        if (p[0] == 0x8b || p[0] == 0x8c) {
+            if (n != 42 + HEADER_BYTES || p[20] != 2)
+                return ERR_LENGTH;
+            uint32_t wire = get32(p + 1);
+            if (p[0] == 0x8b ? wire < 512u * 1024 :
+                (wire < 128u * 1024 || wire >= 512u * 1024))
                 return ERR_LENGTH;
             paired = true;
             mode = 10;
@@ -353,7 +443,11 @@ static int control_locked(const uint8_t *p, uint16_t n, int64_t now) {
         unsigned minimum = mode == 10 ? 32 : mode >= 7 ? 44 : mode == 6 ? 12 : MIN_IMAGE;
         if ((!paired && n != 20) || get32(p + 1) < minimum || get32(p + 1) > target->size)
             return ERR_LENGTH;
+        if ((mode == 7 || mode == 8) && !base_size)
+            return ERR_IMAGE;
         ++s.epoch;
+        if (!s.guard_token) /* A live SG01 grant already has a token. */
+            renew_guard_locked();
         s.error = 0;
         s.fast = (p[0] & 0x80) != 0;
         s.sequence = 0;
@@ -361,8 +455,6 @@ static int control_locked(const uint8_t *p, uint16_t n, int64_t now) {
         s.xz = mode == 10;
         s.delta = mode == 7 || mode == 8;
         s.compact = mode == 8;
-        if (s.delta && !base_size)
-            return ERR_IMAGE;
         s.total = get32(p + 1);
 #ifdef CONFIG_FASTOTA_RV_BULK
         s.paired = paired;
@@ -571,7 +663,8 @@ static int read_extension(uint16_t conn, uint16_t attr, struct ble_gatt_access_c
 #ifdef CONFIG_FASTOTA_RV_BULK
 // RB01, a bounded public snapshot, keeps the original STATUS intact.
 // The product field is always zero-padded.
-static const ble_uuid128_t bulk_uuid = OTA_UUID(17), paired_uuid = OTA_UUID(19);
+static const ble_uuid128_t bulk_uuid = OTA_UUID(17), paired_uuid = OTA_UUID(19),
+                           short_pair_uuid = OTA_UUID(20);
 #ifdef CONFIG_FASTOTA_RV_AUTO_CHANNELS
 static const ble_uuid128_t radio_uuid = OTA_UUID(18);
 #endif
@@ -629,6 +722,7 @@ static const struct ble_gatt_chr_def characteristics[] = {
     {.uuid = &radio_uuid.u, .flags = BLE_GATT_CHR_F_READ, .access_cb = read_extension, .arg = "RF01"},
 #endif
     {.uuid = &paired_uuid.u, .flags = BLE_GATT_CHR_F_READ, .access_cb = read_extension, .arg = "BF01"},
+    {.uuid = &short_pair_uuid.u, .flags = BLE_GATT_CHR_F_READ, .access_cb = read_extension, .arg = "BF02"},
 #endif
     {0}};
 static const struct ble_gatt_svc_def services[] = {
@@ -763,6 +857,8 @@ static void host_work(struct ble_npl_event *event) {
 }
 static void disconnect_locked(void) {
 #ifdef CONFIG_FASTOTA_SIGNED_ENTRY
+    if (s.state == FASTOTA_IDLE)
+        s.guard_token = 0;
     collected = 0;
     grant_active = false;
 #endif
@@ -803,6 +899,13 @@ static int gap_event(struct ble_gap_event *event, void *arg) {
     case BLE_GAP_EVENT_CONNECT:
         if (!event->connect.status && !s.committing && s.state != FASTOTA_READY) {
             ++s.epoch;
+#ifdef CONFIG_FASTOTA_SIGNED_ENTRY
+            if (listening) {
+                collected = 0;
+                renew_guard_locked(); /* This connection owns the SG01 challenge. */
+            } else if (!grant_active)
+#endif
+                s.guard_token = 0;
             s.conn = event->connect.conn_handle;
             s.subscribed = false;
             s.payload = 16;
@@ -1107,7 +1210,9 @@ static void prepare(uint32_t epoch, bool compressed, bool delta, bool compact, b
     }
     writer.epoch = epoch;
 #ifdef CONFIG_FASTOTA_XZ
+    int64_t prepared_at = esp_timer_get_time();
     portENTER_CRITICAL(&mux);
+    expire_locked(prepared_at);
     uint32_t planned = s.epoch == epoch ? s.preview_size : 0;
 #ifdef CONFIG_FASTOTA_RV_BULK
     writer.direct = false;
@@ -1130,6 +1235,9 @@ static void prepare(uint32_t epoch, bool compressed, bool delta, bool compact, b
 #endif
     int64_t now = esp_timer_get_time();
     portENTER_CRITICAL(&mux);
+    // Opening the slot or preparing its first erase can span the deadline.
+    // Never renew a timed-out PREPARE by granting fresh receive credits.
+    expire_locked(now);
     if (s.epoch == epoch) {
         if (rc != ESP_OK)
             fail_locked(ota_error(rc));
@@ -1564,9 +1672,19 @@ static void flush(uint32_t epoch, int64_t now) {
                     (z->out_left || z->ended || (z->copy && z->remaining) || offset == total);
         bool due = n >= room || stop == total || s.count >= 24 || now - s.last_packet >= 30000 ||
                    (z && (n >= 1440 || now - s.last_packet >= 6000));
-        bool send = s.epoch == epoch && s.state == FASTOTA_RECEIVE && (work || (n && due));
+        bool receiving = s.epoch == epoch && s.state == FASTOTA_RECEIVE;
+        bool send = receiving && (work || (n && due));
+#if defined(CONFIG_FASTOTA_RV_BULK) && defined(CONFIG_FASTOTA_BATCH_ACK) && defined(CONFIG_SPI_FLASH_AUTO_SUSPEND)
+        // A paired transfer has cleared the installation guard. Once the
+        // host has announced RECEIVE, overlap the first erase with the
+        // phone's response. Never extend the erase plan on an idle link.
+        bool first_erase = receiving && s.paired && !stop && s.announced_at && !s.dirty &&
+                           writer.bound && writer.planned && !writer.erased_to;
+#else
+        const bool first_erase = false;
+#endif
         portEXIT_CRITICAL(&mux);
-        if (!send)
+        if (!send && !first_erase)
             return;
 #ifdef CONFIG_FASTOTA_XZ
         // expand() can emit at most 32 KiB per poll for full streams.
@@ -1592,6 +1710,8 @@ static void flush(uint32_t epoch, int64_t now) {
             return;
         }
 #endif
+        if (first_erase)
+            return;
         if (writer.can_grow && n >= BLOCK + BLOCK / 2)
             grow_raw_queue(epoch, offset, stop);
         if (n > room)
@@ -1740,9 +1860,14 @@ static void verify(uint32_t epoch) {
         }
     }
 
+    if (!error && current(epoch))
+        error = guard_error(FASTOTA_ACTIVATE);
+
     /* Cancellation/disconnect wins through validation. The single synchronous
      * SDK operation that selects the boot slot cannot be interrupted halfway. */
+    int64_t validated_at = esp_timer_get_time();
     portENTER_CRITICAL(&mux);
+    expire_locked(validated_at);
     if (epoch != s.epoch || error) {
         if (epoch == s.epoch)
             fail_locked(error);
@@ -1786,13 +1911,47 @@ void fastota_poll(void) {
 #ifdef CONFIG_FASTOTA_XZ
     bool preauthorized = s.preauthorized;
 #endif
-    bool restart = state == FASTOTA_READY && now >= s.deadline;
+    uint32_t restart = state == FASTOTA_READY && !s.reboot_held && now >= s.deadline
+                           ? s.guard_token : 0;
     portEXIT_CRITICAL(&mux);
-    if (restart)
-        esp_restart();
+    if (restart) {
+        uint8_t error = guard_error(FASTOTA_REBOOT);
+        portENTER_CRITICAL(&mux);
+        // Revoke may have won while the guard read its snapshot. Once the
+        // token is consumed here, the reset decision is no longer revocable.
+        bool live = restart == s.guard_token;
+        if (live)
+            s.guard_token = error ? restart : 0;
+        if (live && error)
+            s.deadline = now + 1000000;
+        portEXIT_CRITICAL(&mux);
+        if (live && !error)
+            esp_restart();
+        return;
+    }
     retire_stale_writer();
     if (!current(epoch))
         return;
+    bool installing = state == FASTOTA_PREPARE;
+#ifdef CONFIG_FASTOTA_XZ
+    // A separate authorization may begin erasing before approval. Check
+    // both before the first erase and when granting receive credits later.
+    installing |= preauthorized && state == FASTOTA_CONFIRM && !writer.open;
+#endif
+    if (installing) {
+        uint8_t error = guard_error(FASTOTA_INSTALL);
+        int64_t checked_at = esp_timer_get_time();
+        portENTER_CRITICAL(&mux);
+        expire_locked(checked_at);
+        if (s.epoch == epoch && error)
+            fail_locked(error);
+        bool allowed = s.epoch == epoch;
+        portEXIT_CRITICAL(&mux);
+        if (!allowed) {
+            retire_stale_writer();
+            return;
+        }
+    }
 #ifdef CONFIG_FASTOTA_XZ
     if (preauthorized && state == FASTOTA_CONFIRM) {
         if (!writer.open)
@@ -1849,6 +2008,20 @@ bool fastota_enter_fbl(void) {
     uint32_t token = entry_token();
     if (!token)
         return false;
+    portENTER_CRITICAL(&mux);
+    bool local = !s.guard_token;
+    if (local)
+        renew_guard_locked();
+    uint32_t permit = s.guard_token;
+    portEXIT_CRITICAL(&mux);
+    uint8_t error = guard_error(FASTOTA_ENTER);
+    portENTER_CRITICAL(&mux);
+    bool live = permit == s.guard_token;
+    if (live && (local || !error))
+        s.guard_token = 0;
+    portEXIT_CRITICAL(&mux);
+    if (!live || error)
+        return false;
 #ifdef CONFIG_FASTOTA_SIGNED_ENTRY
     memset(&saved_ticket, 0, sizeof saved_ticket);
 #endif
@@ -1865,8 +2038,15 @@ bool fastota_take_request(void) {
 #ifdef CONFIG_FASTOTA_SIGNED_ENTRY
     grant = saved_ticket;
     memset(&saved_ticket, 0, sizeof saved_ticket);
-    grant_active = valid && ticket_valid(&grant);
-    if (grant_active) grant_deadline = esp_timer_get_time() + 90000000;
+    bool authorized = valid && ticket_valid(&grant);
+    int64_t now = esp_timer_get_time();
+    portENTER_CRITICAL(&mux);
+    grant_active = authorized;
+    if (grant_active) {
+        grant_deadline = now + 90000000;
+        renew_guard_locked();
+    }
+    portEXIT_CRITICAL(&mux);
 #endif
     return valid;
 }
@@ -1881,10 +2061,38 @@ bool fastota_start_listener(void) {
 
 void fastota_poll_listener(void) {
     static int64_t restart_at;
+    static uint32_t restart_epoch;
     if (!listening) return;
     int64_t now = esp_timer_get_time();
     if (restart_at) {
-        if (now >= restart_at) esp_restart();
+        if (now < restart_at) return;
+        // The ATT response has had time to leave. Do not arm the RTC request
+        // until we have checked the live connection and current product state.
+        int64_t due = restart_at;
+        restart_at = 0;
+        portENTER_CRITICAL(&mux);
+        bool live = s.epoch == restart_epoch && s.conn != BLE_HS_CONN_HANDLE_NONE;
+        portEXIT_CRITICAL(&mux);
+        if (!live) return;
+        uint32_t token = entry_token();
+        uint8_t error = now - due >= 5000000 ? ERR_CANCEL : !token ? ERR_BOOT : guard_error(FASTOTA_ENTER);
+        if (!error && esp_timer_get_time() - due >= 5000000)
+            error = ERR_CANCEL;
+        bool restart = false;
+        portENTER_CRITICAL(&mux);
+        if (s.epoch == restart_epoch && s.conn != BLE_HS_CONN_HANDLE_NONE) {
+            if (error) {
+                fail_locked(error);
+            } else {
+                s.guard_token = 0;
+                saved_ticket = pending_ticket;
+                request[0] = token;
+                request[1] = ~token;
+                restart = true;
+            }
+        }
+        portEXIT_CRITICAL(&mux);
+        if (restart) esp_restart();
         return;
     }
     EntryTicket candidate;
@@ -1897,15 +2105,8 @@ void fastota_poll_listener(void) {
     }
     portEXIT_CRITICAL(&mux);
     if (!ready || !ticket_valid(&candidate)) return;
-    uint32_t token = entry_token();
-    portENTER_CRITICAL(&mux);
-    if (token && s.epoch == epoch && s.conn != BLE_HS_CONN_HANDLE_NONE) {
-        saved_ticket = candidate;
-        request[0] = token;
-        request[1] = ~token;
-        restart_at = now + 300000; // let the final ATT response leave
-    }
-    portEXIT_CRITICAL(&mux);
+    restart_epoch = epoch;
+    restart_at = now + 300000;
 }
 #endif
 #else

@@ -52,7 +52,7 @@
     <string name="timeout">Device timed out. Check board state and reconnect.</string>
     <string name="busy">Board is busy or awaiting reboot. Check the board and reconnect.</string>
     <string name="board_error">Board error</string>
-    <string name="errors">Unknown,Protocol,Length,Canceled or disconnected,Flash,SHA-256,Invalid image,Resources,Boot selection</string>
+    <string name="errors">Unknown,Protocol,Length,Canceled or disconnected,Flash,SHA-256,Invalid image,Resources,Boot selection,Missing or stale inputs,Motion detected,Power mode does not permit updates,Insufficient power,Device busy,Device fault</string>
     <string name="canceled">Cancel command acknowledged. Reconnect to start over.</string>
     <string name="after_ready">READY received before disconnect. First boot remains unverified.</string>
     <string name="reset_sent">Reboot request acknowledged. Check first boot on the board.</string>

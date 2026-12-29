@@ -2,30 +2,35 @@
 
 **English** · [简体中文](README.zh-CN.md) · [日本語](README.ja.md) · [Español](README.es.md) · [Deutsch](README.de.md)
 
-[Stable downloads](https://github.com/jensengao194-spec/ESP32-BLE-FastOTA/releases/latest) · [Android RC4](https://github.com/jensengao194-spec/ESP32-BLE-FastOTA/releases/tag/v1.3.0-rc.4) · [Install & enter the FBL](docs/installation.md) · [Benchmarks](docs/benchmarks.md) · [Protocol](docs/protocol.md) · [AI guide](README.ai.md) · [License](LICENSE)
+[Stable downloads](https://github.com/jensengao194-spec/ESP32-BLE-FastOTA/releases/latest) · [Android RC5](https://github.com/jensengao194-spec/ESP32-BLE-FastOTA/releases/tag/v1.3.0-rc.5) · [Install & enter the FBL](docs/installation.md) · [Benchmarks](docs/benchmarks.md) · [Protocol](docs/protocol.md) · [AI guide](README.ai.md) · [License](LICENSE)
 
-**A 1.99 MB full update in under 11 seconds on average.** Over ten warm Android BLE runs, the ESP32-C3 averaged **10.9854 s** and **180.92 kB/s** of effective firmware throughput. The fastest run reached **183.08 kB/s**.
+**A full 1.99 MB update in 10.713 seconds on average.** All five Android runs finished in under 11 seconds over Bluetooth LE. The fastest took **10.588 s**. A smaller, real application averaged **3.516 s**.
 
-![FastOTA on an ESP32-C3 Super Mini. A/B rollback and AI setup. Android TX18 averaged 10.985 s for a 1.99 MB full update. The real application took 3.750 s on Android and 3.735 s on Mac.](docs/images/fastota-esp32-c3-super-mini.png)
+![ESP32-C3 Super Mini with A/B rollback and AI integration. Android averaged 185.53 kB/s of effective firmware throughput for the 1.99 MB test image. Earlier Mac tests used the same images.](docs/images/fastota-esp32-c3-super-mini.png)
 
-Install once over USB. For subsequent updates, select an application `.bin` on a phone or computer. FastOTA compresses it automatically when useful. The board decompresses and writes the inactive slot as data arrives, then verifies the image before switching. With rollback enabled the new app must pass first-boot checks.
+Install once over USB. For future updates, select your application `.bin` and keep automatic compression on. The ESP32-C3 decompresses the data as it arrives, writes the inactive slot and verifies the image before switching. With A/B rollback enabled, the new application must pass its first-boot checks.
 
-### What fits into 11 seconds?
+### What did we measure?
 
-The test application included four PNGs. XZ01 reduced 1,987,472 bytes to 1,550,184 bytes. **The BLE data phase averaged 144.88 kB/s.** Effective throughput uses the original image size over `BEGIN` to `READY`, including decompression, erase, write, verification and boot selection. Timing excludes offline compression, connection setup, manual approval and reboot.
+| Full image | Original → compressed | Mean OTA time | BLE data | Effective firmware |
+|---|---:|---:|---:|---:|
+| Real application | 676,752 → 344,788 B | **3.516 s** | 102.19 kB/s | 192.50 kB/s |
+| Application with four PNGs | 1,987,472 → 1,550,184 B | **10.713 s** | 148.17 kB/s | **185.53 kB/s** |
 
-On one phone and one board the ten runs took **10.856–11.109 s**. Five finished under 11 s and all ten passed USB readback. After link preparation, Start to READY averaged 10.9992 s. Starting immediately with empty channel history took 12.831 s in one separate trial. The Mac results on the poster come from earlier tests with the same images.
+Each row covers five warm transfers on one Android phone and an ESP32-C3 Super Mini with XMC-D flash and TX18. BLE data measures compressed bytes during the data phase. Effective speed uses the original image size from `BEGIN` to `READY`, including decompression, erase, write, verification and boot selection. The best large-image run reached **187.71 kB/s effective**.
 
-[Method and rate definitions](docs/benchmarks.md#android-bf01-full-image-tests) · [All runs](bench/results/ble-android-bf01.csv) · [Real app and first use](bench/results/ble-android-rc4-controls.csv)
+All 46 transfers, including tuning runs, passed USB readback and boot record checks. The bench used precompressed files and approved known image hashes. These times exclude connection setup, human confirmation and reboot. The Mac results on the poster come from earlier tests with the same files.
 
-### Android preview
+[How we tested](docs/benchmarks.md#android-rc5-benchmarks) · [All 46 Android runs](bench/results/ble-android-rc5.csv) · [Mac measurements](bench/results/ble-full-android-macos.csv)
 
-**[v1.3.0-rc.4](https://github.com/jensengao194-spec/ESP32-BLE-FastOTA/releases/tag/v1.3.0-rc.4)** prepares the link and channel map while you choose a file. It combines large-image headers and checks for stalled acknowledgements earlier. Install the [Android debug APK](https://github.com/jensengao194-spec/ESP32-BLE-FastOTA/releases/download/v1.3.0-rc.4/FastOTA-Android-1.3.0-rc.4-debug.apk), leave **Prepare faster BLE when connecting** enabled and select the board before the file.
+### Try Android RC5
+
+Install the [Android 8+ debug APK](https://github.com/jensengao194-spec/ESP32-BLE-FastOTA/releases/download/v1.3.0-rc.5/FastOTA-Android-1.3.0-rc.5-debug.apk). Leave **Prepare faster BLE when connecting** enabled and select the board before the file. The [RC5 prerelease](https://github.com/jensengao194-spec/ESP32-BLE-FastOTA/releases/tag/v1.3.0-rc.5) combines the handshake for [smaller compressed images](docs/protocol.md#bf02-for-medium-xz01-images), speeds up XZ01 decoding and starts the first erase while the board waits for data after approval. Older receivers keep their existing handshake.
 
 - **Most boards** should start with the [generic stable release](https://github.com/jensengao194-spec/ESP32-BLE-FastOTA/releases/latest). A Super Mini label alone does not identify the flash.
-- **Qualified 4 MiB XMC-D boards** (JEDEC `46 40 16`) can use the [default-power build](https://github.com/jensengao194-spec/ESP32-BLE-FastOTA/releases/download/v1.3.0-rc.4/FastOTA-C3-XMC-D-rc4-Default.zip). The [experimental TX18 build](https://github.com/jensengao194-spec/ESP32-BLE-FastOTA/releases/download/v1.3.0-rc.4/FastOTA-C3-XMC-D-rc4-TX18.zip) requests +18 dBm on the return connection used in the benchmark. Check supply, antenna and local RF limits first. Both builds require the [matching bootloader](docs/installation.md#bf01-tx18). Use `ota/fastota_xmcd.bin` for later updates. Public demos require a local button press.
+- **Qualified 4 MiB XMC-D boards** (JEDEC `46 40 16`) can use the [default-power build](https://github.com/jensengao194-spec/ESP32-BLE-FastOTA/releases/download/v1.3.0-rc.5/FastOTA-C3-XMC-D-rc5-Default.zip). The [experimental TX18 build](https://github.com/jensengao194-spec/ESP32-BLE-FastOTA/releases/download/v1.3.0-rc.5/FastOTA-C3-XMC-D-rc5-TX18.zip) requests +18 dBm on the return connection used in the benchmark. Check supply, antenna and local RF limits first. Both builds require the [matching bootloader](docs/installation.md#bf01-tx18). Use `ota/fastota_xmcd.bin` for later updates. Public demos require a local button press.
 
-**Integrate FastOTA** · [AI setup guide](README.ai.md) · [Small ESP-IDF source kit](https://github.com/jensengao194-spec/ESP32-BLE-FastOTA/releases/download/v1.3.0-rc.4/FastOTA-ESP-IDF.zip) · [C API](firmware/components/fastota/include/fastota.h)
+**Integrate FastOTA** · [AI setup guide](README.ai.md) · [Small ESP-IDF source kit](https://github.com/jensengao194-spec/ESP32-BLE-FastOTA/releases/download/v1.3.0-rc.5/FastOTA-ESP-IDF.zip) · [C API](firmware/components/fastota/include/fastota.h)
 
 > Integrate BLE A/B OTA using https://github.com/jensengao194-spec/ESP32-BLE-FastOTA/blob/main/README.ai.md. Preserve the existing partitions, data and physical approval. Build and test offline, then report slot headroom and the board test steps.
 
@@ -86,6 +91,8 @@ FT2 batches progress notifications and prepares the inactive flash as data arriv
 ```
 
 ## Integrate FastOTA
+
+**Let the device decide when an update is safe.** Register [`fastota_set_guard()`](docs/conditions.md#english) on every boot to check motion, power mode, energy reserve or device activity before loader entry, installation, slot selection and software reset. There is no per-packet query or extra ACK. Supply your own signals using the [example](examples/conditions/vehicle_guard.h). The [RC5 source kit](https://github.com/jensengao194-spec/ESP32-BLE-FastOTA/releases/download/v1.3.0-rc.5/FastOTA-ESP-IDF.zip) includes the API. Connect your own signals and enable `CONFIG_FASTOTA_REQUIRE_GUARD` if the product must refuse updates without a registered guard.
 
 Start with the [demo](firmware/main/main.c). Call [`fastota_enter_fbl()`](firmware/components/fastota/include/fastota.h) from a trusted task and keep this entry point in every embedded update. After five consecutive watchdog resets, the demo tries a verified fallback or stays in recovery. Include your own hardware self-test and publisher authentication. A matching digest alone cannot identify the publisher.
 

@@ -9,3 +9,9 @@ elseif(FASTOTA_BUILD_RV_BULK)
 else()
     project(fastota_demo)
 endif()
+
+# The stock targets always compile the original SDK. This opt-in comparison
+# builds a separate application object without changing the SDK installation.
+if(FASTOTA_BENCH_GROUP_CHECKSUM)
+    include(experiments/grouped-checksum/verify-xor.cmake)
+endif()

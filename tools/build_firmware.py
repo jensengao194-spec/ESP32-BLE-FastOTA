@@ -30,7 +30,9 @@ BULK_REQUIRED = {
 }
 
 
-def build(profile, root, xmc_d=False, signer=None, rv_bulk=False, rv_tx18=False):
+def build(profile, root, xmc_d=False, signer=None, rv_bulk=False, rv_tx18=False, grouped_checksum=False):
+    if grouped_checksum and not rv_bulk:
+        raise ValueError("Grouped checksum requires the RB01 benchmark build")
     if rv_tx18 and not rv_bulk:
         raise ValueError("The RF power option requires the RB01 experimental profile")
     app_only = profile == "application"
@@ -38,7 +40,7 @@ def build(profile, root, xmc_d=False, signer=None, rv_bulk=False, rv_tx18=False)
     name = {"fbl": "fastota_fbl", "application": "fastota_app"}.get(profile, "fastota_demo")
     if rv_bulk:
         name = "fastota_xmcd"
-    output = root / profile
+    output = root / "grouped-checksum" / profile if grouped_checksum else root / profile
     output.mkdir(parents=True, exist_ok=True)
     sources = [project / "sdkconfig.defaults"]
     if profile in ("minimal", "fbl"):
@@ -66,6 +68,7 @@ def build(profile, root, xmc_d=False, signer=None, rv_bulk=False, rv_tx18=False)
     args = ["idf.py", "-B", str(output), "-D", f"SDKCONFIG={config}",
             "-D", f"SDKCONFIG_DEFAULTS={defaults}", "-D", "IDF_TARGET=esp32c3"]
     args += ["-D", "FASTOTA_BUILD_FBL=" + ("ON" if profile == "fbl" else "OFF"),
+             "-D", "FASTOTA_BENCH_GROUP_CHECKSUM=" + ("ON" if grouped_checksum else "OFF"),
              "-D", "FASTOTA_BUILD_RV_BULK=" + ("ON" if rv_bulk else "OFF")]
     subprocess.run([*args, "build"], cwd=project, check=True)
     options = set(config.read_text().splitlines())
@@ -127,7 +130,11 @@ if __name__ == "__main__":
                         help="RB01 performance build, requires embedded --xmc-d and qualified flash")
     parser.add_argument("--rv-tx18", action="store_true",
                         help="request +18 dBm on BF01 return links only, requires a qualified RF setup")
+    parser.add_argument("--grouped-checksum", "--bench-group-checksum", action="store_true",
+                        help="group the application verifier's XOR loop on a pinned ESP-IDF 6.0.2 --rv-bulk build")
     args = parser.parse_args()
+    if args.grouped_checksum and not args.rv_bulk:
+        parser.error("--grouped-checksum requires --rv-bulk")
     if args.rv_tx18 and not args.rv_bulk:
         parser.error("--rv-tx18 requires --rv-bulk")
     if args.rv_tx18:
@@ -155,7 +162,8 @@ if __name__ == "__main__":
         parser.error("Activate the ESP-IDF environment first.")
     variants = ("embedded", "minimal", "fbl", "application") if args.profile == "all" else (args.profile,)
     for variant in variants:
-        build(variant, args.build_root.resolve(), args.xmc_d, signer, args.rv_bulk, args.rv_tx18)
+        build(variant, args.build_root.resolve(), args.xmc_d, signer, args.rv_bulk, args.rv_tx18,
+              args.grouped_checksum)
     if args.profile == "all":
         tables = [(args.build_root / p / "partition_table/partition-table.bin").read_bytes()
                   for p in ("fbl", "application")]

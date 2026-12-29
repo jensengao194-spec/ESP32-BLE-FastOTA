@@ -36,7 +36,8 @@ static bool mapped, sparse, open_handle, in_callback, busy, no_buffer;
 static enum {
     OK, BAD_BEGIN, BAD_WRITE, CORRUPT_WRITE, BAD_READ, BAD_END, BAD_LENGTH, BAD_BOOT, BAD_READBACK,
     BAD_MAP, BAD_RESUME, BAD_OFFSET, BAD_ERASE, DROP_ERASE, CORRUPT_OFFSET,
-    DROP_BEGIN, DROP_WRITE, DROP_READ, DROP_END, RECONNECT_WRITE
+    DROP_BEGIN, DROP_WRITE, DROP_READ, DROP_END, RECONNECT_WRITE,
+    REVOKE_SELECT, REVOKE_BAD_SELECT, SLOW_BEGIN
 } fault;
 static const struct ble_gatt_chr_def *chars;
 static GapCallback gap;
@@ -83,7 +84,8 @@ int ble_gatts_add_svcs(const struct ble_gatt_svc_def *svc) {
 #elif defined(CONFIG_FASTOTA_RV_BULK)
     check_uuid(chars[10].uuid, 17);
     check_uuid(chars[11].uuid, 19);
-    assert(chars[11].flags == BLE_GATT_CHR_F_READ && !chars[12].uuid);
+    check_uuid(chars[12].uuid, 20);
+    assert(chars[11].flags == BLE_GATT_CHR_F_READ && chars[12].flags == BLE_GATT_CHR_F_READ && !chars[13].uuid);
 #else
     assert(!chars[10].uuid);
 #endif
@@ -263,6 +265,8 @@ int esp_ota_begin(const esp_partition_t *p, size_t size, esp_ota_handle_t *h) {
     assert(!in_callback && !open_handle && p == &slots[1 - running] && size == OTA_WITH_SEQUENTIAL_WRITES);
     if (fault == BAD_BEGIN)
         return ESP_ERR_NO_MEM;
+    if (fault == SLOW_BEGIN)
+        clock_us += 30000000;
     *h = ++begins;
     used = 0;
     prepared = false;
@@ -421,7 +425,11 @@ int esp_ota_set_boot_partition(const esp_partition_t *p) {
             return ESP_ERR_OTA_VALIDATE_FAILED;
     }
     ++selections;
-    if (fault == BAD_BOOT)
+    if (fault == REVOKE_SELECT || fault == REVOKE_BAD_SELECT) {
+        assert(fastota_revoke(fastota_guard_token(), FASTOTA_DENY_POWER));
+        assert(!fastota_resume_reboot(fastota_guard_token())); /* not READY yet */
+    }
+    if (fault == BAD_BOOT || fault == REVOKE_BAD_SELECT)
         return ESP_FAIL;
     if (fault != BAD_READBACK)
         boot = 1 - running;
@@ -518,6 +526,8 @@ static void write_small(void) {
     fastota_poll();
     assert(check_status(FASTOTA_RECEIVE, 0) == 480);
 }
+
+#include "guard_cases.h"
 
 static void failures(void) {
     uint8_t b[20], shown[32];
@@ -1122,7 +1132,7 @@ static void vector_transfer(unsigned total, unsigned payload, char **argv) {
             return;
         }
     }
-    bool paired = mode == 0x8b;
+    bool paired = mode == 0x8b || mode == 0x8c;
     if (paired) {
         assert(bulk_image && first.len == 20 && second.len == 134);
         memcpy(first.data + first.len, second.data, second.len);
@@ -1147,7 +1157,11 @@ static void vector_transfer(unsigned total, unsigned payload, char **argv) {
     }
     if (pe) assert(!erased && !begins);
     bool cancel_early = !strcmp(argv[8], "PE01 cancel");
-    bool early = !strcmp(argv[8], "PE01 handshake") || !strcmp(argv[8], "PE01 partial") || cancel_early;
+    bool block_erase = !strcmp(argv[8], "PE01 guard erase");
+    bool block_receive = !strcmp(argv[8], "PE01 guard receive");
+    bool revoke_early = !strcmp(argv[8], "PE01 guard revoke");
+    bool early = !strcmp(argv[8], "PE01 handshake") || !strcmp(argv[8], "PE01 partial") ||
+                 cancel_early || block_erase || block_receive || revoke_early;
     unsigned rounds = !strcmp(argv[8], "PE01 handshake") ? 33 : 1;
     if (early) {
         uint8_t status[20], shown[32];
@@ -1158,22 +1172,43 @@ static void vector_transfer(unsigned total, unsigned payload, char **argv) {
         shown[0] ^= 1;
         assert(!fastota_preerase(shown));
         assert(fastota_preerase(digest) && !fastota_preerase(digest));
+        if (block_erase) {
+            decision[FASTOTA_INSTALL] = FASTOTA_DENY_BUSY;
+            expect_failure(FASTOTA_DENY_BUSY);
+            assert(!erased && !begins && !selections && checks[FASTOTA_INSTALL] == 1);
+            puts("PASS PE01 guard before first erase");
+            return;
+        }
         for (unsigned i = 0; i < rounds; ++i) fastota_poll();
         fastota_snapshot(status, shown);
         assert(status[1] == FASTOTA_CONFIRM && !used && !selections);
         assert(erased && erased <= end && (rounds == 1 || erased == end));
-        if (cancel_early) {
-            fastota_cancel();
+        if (cancel_early || revoke_early) {
+            if (revoke_early)
+                assert(fastota_revoke(fastota_guard_token(), FASTOTA_DENY_POWER_MODE));
+            else
+                fastota_cancel();
             fastota_poll();
             fastota_snapshot(status, shown);
             assert(status[1] == FASTOTA_ERROR && !used && !selections && boot == running);
+            assert(status[2] == (revoke_early ? FASTOTA_DENY_POWER_MODE : 3));
             assert(!mapped && !open_handle && begins == aborts && !fastota_approve(digest));
-            puts("PASS PE01 cancel before approval");
+            puts(revoke_early ? "PASS PE01 revoke before approval" : "PASS PE01 cancel before approval");
             return;
         }
     }
     approve();
-    if (pe && !expected) {
+    if (block_receive) {
+        decision[FASTOTA_INSTALL] = FASTOTA_DENY_FAULT;
+        expect_failure(FASTOTA_DENY_FAULT);
+        assert(!writes && !selections && checks[FASTOTA_INSTALL] == 2);
+        puts("PASS PE01 guard after local pre-erase");
+        return;
+    }
+    if (!strcmp(argv[8], "PE01 bulk guard activate"))
+        decision[FASTOTA_ACTIVATE] = FASTOTA_DENY_MOTION;
+    bool wait_data = strstr(argv[8], "bulk wait for DATA") != NULL;
+    if (pe && (!expected || wait_data)) {
         fastota_poll();
         assert(!used && (direct_expected() ? !prepared && !open_handle : prepared));
 #ifdef CONFIG_FASTOTA_PREERASE_ALL
@@ -1184,6 +1219,29 @@ static void vector_transfer(unsigned total, unsigned payload, char **argv) {
     }
     uint8_t state[20], ignored[32];
     unsigned sent = 0, ack = 0, seq = 0;
+    if (wait_data) {
+        assert(paired && !used && !erased && !selections);
+        clock_us += 8000;
+        busy = true;
+        host_step(NULL);
+        fastota_poll();
+        assert(!erased && !used && !selections);
+        busy = false;
+        host_step(NULL);
+        assert(notice[1] == FASTOTA_RECEIVE && !u32(notice + 4));
+        if (strstr(argv[8], "revoke"))
+            assert(fastota_revoke(fastota_guard_token(), FASTOTA_DENY_POWER_MODE));
+        for (unsigned i = 0; i < 3; ++i)
+            fastota_poll();
+        assert(!used && !selections && running == boot);
+        if (expected) {
+            assert(erased == (expected == 3 ? 65536u : 0u));
+            expect_failure(expected);
+            printf("PASS %s error %d\n", argv[8], expected);
+            return;
+        }
+        assert(erased == 65536 && !check_status(FASTOTA_RECEIVE, 0));
+    }
     if (!strcmp(argv[8], "XZ host credits")) {
         // Hold the writer idle while a complete legacy flight arrives.
         // No credits below the threshold or with only the base ring.
@@ -1268,6 +1326,10 @@ static void vector_transfer(unsigned total, unsigned payload, char **argv) {
         if (busy_tail) assert(!grouped_edges && flash[131071] == 0xa5);
         if (sparse_edge) assert(!grouped_edges);
     }
+    if (strstr(argv[8], "bulk guard")) {
+        assert(checks[FASTOTA_INSTALL] == 1 && checks[FASTOTA_ACTIVATE] == 1);
+        assert(direct_writes && !memcmp(flash, image, total));
+    }
     assert(!mapped && !open_handle && begins == ends + aborts);
     printf("PASS %s mode %u payload %u error %u\n", argv[8], mode, payload, state[2]);
 }
@@ -1278,11 +1340,17 @@ static void vector_transfer(unsigned total, unsigned payload, char **argv) {
 int main(int argc, char **argv) {
     assert(argc >= 3);
     running = boot = (unsigned)atoi(argv[1]);
-#ifndef CONFIG_FASTOTA_SIGNED_ENTRY
-    test_entry();
-#else
-    if (!getenv("SG_CASE")) test_entry();
-#endif
+    bool missing = getenv("TEST_MISSING_GUARD") != NULL;
+    if (missing) {
+        entry_test = true;
+        reset_reason = ESP_RST_SW;
+        assert(!fastota_enter_fbl() && !restarts && !fastota_take_request());
+        entry_test = false;
+    } else if (!getenv("SG_CASE")) test_entry();
+    if (getenv("TEST_GUARD") || (argc == 9 && strstr(argv[8], "guard")) || getenv("SG_CASE"))
+        register_guard();
+    if (getenv("TEST_GUARD"))
+        guard_entry();
     unsigned payload = (unsigned)atoi(argv[2]);
     unsigned total = payload == 113 ? SIZE : 32784;
     for (unsigned i = 288; i < total; ++i)
@@ -1321,6 +1389,21 @@ int main(int argc, char **argv) {
     host_step(NULL);
     connect_peer();
     check_status(FASTOTA_IDLE, 0);
+    if (missing) {
+        headers(480);
+        approve();
+        expect_failure(FASTOTA_DENY_UNKNOWN);
+        assert(!begins && !erased && !selections);
+        puts("PASS missing required guard denies entry and installation");
+        return 0;
+    }
+    if (getenv("TEST_GUARD")) {
+        if (getenv("TEST_REVOKE"))
+            guard_revoke();
+        else
+            guard_transfer();
+        return 0;
+    }
 #ifdef CONFIG_FASTOTA_RV_BULK
     struct os_mbuf rb = {0};
     assert(!access_chr(10, CONN, &rb) && rb.len == 99);

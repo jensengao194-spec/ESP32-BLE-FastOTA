@@ -52,7 +52,7 @@ final class BleSession extends BluetoothGattCallback {
     private Plan pendingPlan;
     private Image pendingImage;
     private boolean request2M,disconnecting,inbound,preparingLink,preparedLink,attempted;
-    private boolean secondNeeded,headerDone,paired;
+    private boolean secondNeeded,headerDone,paired,shortPair;
     private byte[] tail;
     Phase phase=Phase.CONNECTING;
     String product;
@@ -214,7 +214,10 @@ final class BleSession extends BluetoothGattCallback {
         BulkInfo info=new BulkInfo(bytes);
         if (info.status.state!=IDLE && info.status.state!=ERROR) { stop(R.string.busy,0); return; }
         if (inbound) require(original.sameTarget(info),Fault.STATUS);
-        else original=info;
+        else {
+            original=info;
+            shortPair=service.getCharacteristic(uuid(19))!=null && service.getCharacteristic(uuid(20))!=null;
+        }
         fast=zlib=compact=xz=preErase=true;
         interval=info.interval; txPhy=info.tx; rxPhy=info.rx; dle=info.dle;
         product=info.product; base=info.base;
@@ -379,7 +382,9 @@ final class BleSession extends BluetoothGattCallback {
         lastPoll=now();
         byte[] start=Protocol.start(pendingPlan,pendingImage.hash,fast);
         paired=preparedLink && service.getCharacteristic(uuid(19))!=null &&
-                canPair(fast,pendingPlan.mode,pendingPlan.wire.length,mtu,tail.length);
+                (canPair(fast,pendingPlan.mode,pendingPlan.wire.length,mtu,tail.length) ||
+                 canPairShort(shortPair && service.getCharacteristic(uuid(20))!=null,
+                              fast,pendingPlan.mode,pendingPlan.wire.length,mtu,tail.length));
         if (paired) write(Op.SECOND,pairedHeader(start,tail));
         else write(Op.FIRST,start);
         pendingImage=null;

@@ -2,15 +2,15 @@
 
 [English](README.md) · [简体中文](README.zh-CN.md) · [日本語](README.ja.md) · **Español** · [Deutsch](README.de.md)
 
-[Descargas](https://github.com/jensengao194-spec/ESP32-BLE-FastOTA/releases/latest) · [Instalación y arranque del FBL](docs/installation.md) · [Mediciones](docs/benchmarks.md) · [Protocolo](docs/protocol.md) · [Guía para IA](README.ai.md) · [Android RC4 · XMC-D](https://github.com/jensengao194-spec/ESP32-BLE-FastOTA/releases/tag/v1.3.0-rc.4)
+[Descargas](https://github.com/jensengao194-spec/ESP32-BLE-FastOTA/releases/latest) · [Instalación y arranque del FBL](docs/installation.md) · [Mediciones](docs/benchmarks.md) · [Protocolo](docs/protocol.md) · [Guía para IA](README.ai.md) · [Android RC5 · XMC-D](https://github.com/jensengao194-spec/ESP32-BLE-FastOTA/releases/tag/v1.3.0-rc.5)
 
-**Actualización completa de 1,99 MB en menos de 11 s de media**
+**Actualización completa de 1,99 MB en menos de 11 s en las cinco pruebas**
 
-Con la conexión BLE preparada, diez actualizaciones de Android al ESP32-C3 tardaron **10,9854 s** de media entre BEGIN y READY. La velocidad efectiva calculada con el tamaño original fue de **180,92 kB/s** de media y alcanzó **183,08 kB/s** en la mejor prueba. Cinco duraron menos de 11 s.
+Con la conexión BLE preparada, hicimos cinco actualizaciones por imagen desde Android al ESP32-C3. De BEGIN a READY, la aplicación real tardó **3,516 s** de media. La imagen con cuatro PNG tardó **10,713 s** de media y **10,588 s** en la mejor prueba. Los datos comprimidos se transfirieron a **148,17 kB/s** de media. Con el tamaño original, la velocidad efectiva fue de **185,53 kB/s** de media y alcanzó **187,71 kB/s**. Los tiempos excluyen la compresión previa, la conexión, la confirmación manual y el reinicio. Los datos de Mac corresponden a pruebas anteriores.
 
-![FastOTA · ESP32-C3 Super Mini · Android TX18 · Actualización completa de 1,99 MB en menos de 11 s de media](docs/images/fastota-esp32-c3-super-mini.png)
+![FastOTA · ESP32-C3 Super Mini · Android TX18 · Actualización completa de 1,99 MB en menos de 11 s en las cinco pruebas](docs/images/fastota-esp32-c3-super-mini.png)
 
-TX18 es experimental y requiere una memoria XMC-D de 4 MiB verificada (JEDEC `46 40 16`). Comprueba la alimentación, la antena y la normativa local de radiofrecuencia. [Mediciones](docs/benchmarks.md#android-bf01-full-image-tests)
+TX18 es experimental y requiere una memoria XMC-D de 4 MiB verificada (JEDEC `46 40 16`). Comprueba la alimentación, la antena y la normativa local de radiofrecuencia. [Mediciones](docs/benchmarks.md#android-rc5-benchmarks)
 
 Instala FastOTA una vez por USB. Después puedes actualizar el ESP32-C3 por Bluetooth desde el ordenador o el móvil. Selecciona un solo archivo de aplicación `.bin` y deja activada la compresión automática. La placa escribe en la partición inactiva y solo cambia de aplicación tras verificarla. No hace falta Wi-Fi.
 

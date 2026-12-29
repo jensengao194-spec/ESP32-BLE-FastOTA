@@ -16,6 +16,9 @@ if [ "${TEST_RV_BULK:-0}" = 1 ]; then
     "${CC:-cc}" -std=c11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
         -I"$fw" "$here/test_bulk.c" -o "$tmp/policy"
     "$tmp/policy"
+    "${CC:-cc}" -std=c11 -O2 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
+        "$here/test_grouped_checksum.c" -o "$tmp/grouped"
+    "$tmp/grouped"
 fi
 if [ "$(uname -s)" != Darwin ]; then libs=-lcrypto; fi
 "${CC:-cc}" -std=c11 $preerase -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
@@ -30,6 +33,10 @@ if [ "$(uname -s)" != Darwin ]; then libs=-lcrypto; fi
 "$tmp/test_ota" 1 16 "${1:-}"
 "$tmp/test_ota" 0 1
 "$tmp/test_ota" 1 113
+TEST_GUARD=1 "$tmp/test_ota" 0 113
+TEST_GUARD=1 "$tmp/test_ota" 1 113
+TEST_GUARD=1 TEST_REVOKE=1 "$tmp/test_ota" 0 113
+TEST_GUARD=1 TEST_REVOKE=1 "$tmp/test_ota" 1 113
 for mode in TEST_ZL01 TEST_DP01; do
     env "$mode=1" "$tmp/test_ota" 0 240 "${1:-}"
     env "$mode=1" "$tmp/test_ota" 1 16 "${1:-}"
@@ -50,10 +57,12 @@ python3 "$here/vectors.py" "$tmp/test_ota" "$tmp" "${1:-}"
 if [ "${TEST_MTU:-247}" = 247 ] && [ "${TEST_SMALL_HEAP:-0}" = 0 ]; then
 "${CC:-cc}" -std=c11 $preerase -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-omit-frame-pointer \
     -DCONFIG_BT_NIMBLE_ATT_PREFERRED_MTU="${TEST_MTU:-247}" \
-    -DCONFIG_FASTOTA_SIGNED_ENTRY -DFASTOTA_HOST_TEST -DCONFIG_FASTOTA_BATCH_ACK $flash_flag -DCONFIG_FASTOTA_XZ -DXZ_DEC_PREALLOC -I"$here" -I"$fw/include" \
+    -DCONFIG_FASTOTA_SIGNED_ENTRY -DCONFIG_FASTOTA_REQUIRE_GUARD -DFASTOTA_HOST_TEST -DCONFIG_FASTOTA_BATCH_ACK $flash_flag -DCONFIG_FASTOTA_XZ -DXZ_DEC_PREALLOC -I"$here" -I"$fw/include" \
     "$here/signed_receiver.c" "$fw/xz/xz_dec_lzma2.c" "$fw/xz/xz_dec_stream.c" "$fw/xz/xz_crc32.c" \
     "$here/test_ota.c" $libs -lz -o "$tmp/signed"
-    for scenario in valid bad-signature wrong-image expired replay reorder timeout disconnect slot; do
+    TEST_MISSING_GUARD=1 "$tmp/signed" 0 113
+    for scenario in valid bad-signature wrong-image expired replay reorder timeout disconnect slot guard-entry guard-install guard-reset late-drop stale \
+                    cancel-header slow-guard revoke-entry revoke-grant; do
         SG_CASE="$scenario" "$tmp/signed" 0 113
     done
 fi

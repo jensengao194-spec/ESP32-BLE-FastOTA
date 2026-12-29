@@ -20,18 +20,24 @@ FBL 是负责蓝牙升级的固件加载程序。ESP32-C3 仍由 ROM 和 ESP-IDF
 
 ## XMC-D 加速预发布版
 
-[安卓 RC4 预发布版](https://github.com/jensengao194-spec/ESP32-BLE-FastOTA/releases/tag/v1.3.0-rc.4)沿用内嵌版 A/B 布局，项目名单独设为 `fastota_xmcd`。仅在已验证的 4 MiB XMC-D 上用默认功率包 `FastOTA-C3-XMC-D-rc4-Default.zip`。**写入前**确认 JEDEC 为 `46 40 16`，并核实 Flash 修订版和挂起支持。板子印有 Super Mini 不足以判断兼容。接收端会再次检查 ID，但 Flash 驱动在此之前已经初始化。不能确认时请用通用版。
+[安卓 RC5 预发布版](https://github.com/jensengao194-spec/ESP32-BLE-FastOTA/releases/tag/v1.3.0-rc.5)沿用内嵌版 A/B 布局，项目名单独设为 `fastota_xmcd`。仅在已验证的 4 MiB XMC-D 上用默认功率包 `FastOTA-C3-XMC-D-rc5-Default.zip`。**写入前**确认 JEDEC 为 `46 40 16`，并核实 Flash 修订版和挂起支持。板子印有 Super Mini 不足以判断兼容。接收端会再次检查 ID，但 Flash 驱动在此之前已经初始化。不能确认时请用通用版。
 
 首次安装按下方步骤用同包的 `factory/` 有线刷入。以后选 `ota/fastota_xmcd.bin`，开启自动压缩。[配套安卓客户端](../clients/android/README.md#rb01)可在 XZ01 整包上尝试回连，取消勾选后使用直连。Mac 极速模式保留 RV01。参见[构建与测试](../README.ai.md#build-and-test)。
 
+### RC5 传输与校验
+
+使用配套的 RC5 安卓端与接收端即可使用 [BF02](protocol.md#bf02-for-medium-xz01-images)。符合条件的 XMC-D 设备在确认并通过安装条件检查后，可利用等待首包的时间擦除备用区首个 64 KiB 块。只连接和选文件不会擦除。验证完成之前仍从当前分区启动。[分组校验](../firmware/experiments/grouped-checksum/README.md)已在两个 RC5 专用包中启用。自行构建时需使用指定的 ESP-IDF 6.0.2 源码，并加上 `--grouped-checksum`。
+
+准备发版时可运行 `python3 tools/compress.py --best app.bin`，离线比较最多五种 LZMA2 设置，包括两种 BT3 匹配搜索。将生成的 `.fxz` 和原 `.bin` 一起选入。线格式仍为 XZ01，板端无需增加内存。日常用手机直接选择应用文件即可。
+
 ### BF01 TX18
 
-常规版沿用控制器默认功率。`FastOTA-C3-XMC-D-rc4-TX18.zip` 实验版仅在 BF01 反向连接上请求 +18 dBm。请先核实板卡规格、天线增益、供电和当地射频限制。两个版本放在不同目录，使用相同的安卓 APK。
+常规版沿用控制器默认功率。`FastOTA-C3-XMC-D-rc5-TX18.zip` 实验版仅在 BF01 反向连接上请求 +18 dBm。请先核实板卡规格、天线增益、供电和当地射频限制。两个版本放在不同目录，使用相同的安卓 APK。
 
 ```bash
-python3 tools/build_firmware.py embedded --xmc-d --rv-bulk --rv-tx18
-python3 tools/package_firmware.py --rv-bulk --build-root build/tx18 --output dist/tx18
-python3 tools/verify_firmware.py dist/tx18/FastOTA-C3-rv-bulk-xmc-d.zip
+python3 tools/build_firmware.py embedded --xmc-d --rv-bulk --rv-tx18 --grouped-checksum
+python3 tools/package_firmware.py --rv-bulk --grouped-checksum --build-root build/tx18 --output dist/tx18
+python3 tools/verify_firmware.py dist/tx18/FastOTA-C3-rv-bulk-xmc-d-grouped.zip
 ```
 
 ## 首次有线安装

@@ -52,7 +52,7 @@
     <string name="timeout">设备响应超时，请检查设备状态后重新连接。</string>
     <string name="busy">设备忙或正在等待复位，请检查后重新连接。</string>
     <string name="board_error">设备错误</string>
-    <string name="errors">未知,协议,长度,取消或中断,闪存,SHA-256,固件无效,资源不足,启动分区选择</string>
+    <string name="errors">未知,协议,长度,取消或中断,闪存,SHA-256,固件无效,资源不足,启动分区选择,状态缺失或过期,设备正在移动,电源模式不允许升级,供电不足,设备忙,设备故障</string>
     <string name="canceled">设备已应答取消指令，重新连接可从头开始。</string>
     <string name="after_ready">断开前已收到 READY，首次启动结果未验证。</string>
     <string name="reset_sent">复位请求已应答，请在设备上检查首次启动结果。</string>

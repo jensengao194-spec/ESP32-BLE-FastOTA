@@ -162,6 +162,33 @@ def bf01(data):
     print(f"Compressed data phase {wire / rx:.2f} kB/s, BEGIN to READY {wire / sum(elapsed):.2f} kB/s")
 
 
+def rc5(data):
+    rows = load(data / "ble-android-rc5.csv")
+    check(len(rows) == len({r["run"] for r in rows}) == 46, "RC5 trial count")
+    for row in rows:
+        check(row["guard_checks"] == "1/1" and row["usb_readback"] == "match"
+              and row["boot_record"] == "NEW", row)
+        check(0 < int(row["first_last_ms"]) <= int(row["receive_ack_ms"])
+              <= int(row["begin_ready_ms"]) <= int(row["start_ready_ms"])
+              <= int(row["connect_ready_ms"]), row)
+        for field, size, period in (("transfer_kB_s", "wire_bytes", "receive_ack_ms"),
+                                    ("effective_app_kB_s", "app_bytes", "begin_ready_ms")):
+            check(abs(int(row[size]) / int(row[period]) - float(row[field])) < .001, row)
+    final = [r for r in rows if r["group"] == "overlap"]
+    check(len(final) == 10, "RC5 final runs")
+    for prefix, app, wire in (("m", 676752, 344788), ("n", 1987472, 1550184)):
+        trials = [r for r in final if int(r["app_bytes"]) == app]
+        check(sorted(r["run"] for r in trials) == [prefix + str(i) for i in range(1, 6)], prefix)
+        for r in trials:
+            check(int(r["wire_bytes"]) == wire and int(r["erase_lead_ms"]) > 0
+                  and int(r["decode_us"]) > 0 and int(r["fifo_bytes"]) == 81920, r)
+        times = [int(r["begin_ready_ms"]) for r in trials]
+        rx = sum(int(r["receive_ack_ms"]) for r in trials)
+        print(f"RC5 TX18 {app} B, {len(times)} runs, mean {sum(times) / len(times) / 1000:.4f} s, "
+              f"best {min(times) / 1000:.3f} s, data {wire * len(times) / rx:.2f} kB/s, "
+              f"effective {app * len(times) / sum(times):.2f} kB/s")
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--data", type=Path, default=HERE / "results")
@@ -181,3 +208,4 @@ if __name__ == "__main__":
     summary(args.data / "experiments.csv", "build")
     check_v11(args.data)
     bf01(args.data)
+    rc5(args.data)

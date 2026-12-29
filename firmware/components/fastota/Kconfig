@@ -2,6 +2,13 @@ menu "FastOTA"
 config FASTOTA_NAME
     string "BLE advertising name"
     default "FastOTA-C3"
+config FASTOTA_REQUIRE_GUARD
+    bool "Refuse updates unless the product registers a condition check"
+    default n
+    help
+        Register fastota_set_guard() early on every boot, including the FBL.
+        Missing or invalid decisions then block entry, installation and
+        activation. The demo does not provide product-specific signals.
 config FASTOTA_REVERSE
     bool "Offer RV01 reverse connection for compatible senders"
     depends on BT_NIMBLE_ROLE_CENTRAL && BT_NIMBLE_ROLE_OBSERVER && BT_NIMBLE_GATT_CLIENT
