@@ -6,29 +6,31 @@ The fastest ESP32-C3 BLE OTA configurations **in our tests** depend on the image
 
 ## Android and macOS full updates
 
-**Android completed the 1.99 MB update in under 12 seconds on all five runs.** These results use an optimized lab receiver on one ESP32-C3 Mini with XMC-D flash. The downloadable release uses different firmware. The [poster](images/fastota-esp32-c3-mini.png) pairs a board illustration with [nine hardware measurements](../bench/results/ble-full-android-macos.csv).
+**Android completed all five 1.99 MB full updates in under 12 seconds.** These measurements use an optimized bench receiver on a single ESP32-C3 with XMC-D flash. The downloadable release uses different firmware. The [poster](images/fastota-esp32-c3-super-mini.png) pairs an ESP32-C3 Super Mini illustration with [ten hardware measurements](../bench/results/ble-full-android-macos.csv).
 
-| Sender | Full image | Original | XZ01 sent | Runs | BEGIN → READY | First connection request → READY |
-|---|---|---:|---:|---:|---:|---:|
-| Android | App + 4 PNGs | 1,987,472 B | 1,550,184 B | 5 | **11.749 s** | 13.995 s |
-| macOS | App + 4 PNGs | 1,987,472 B | 1,550,184 B | 3 | **16.494 s** | 18.390 s |
-| Android | App | 676,752 B | 344,788 B | 1 | **3.811 s** | 5.872 s |
+| Firmware | Original → XZ01 | Sender | Runs | BEGIN → READY | Transfer (kB/s) | Effective (kB/s) | Connect → READY |
+|---|---:|---|---:|---:|---:|---:|---:|
+| Real app | 676,752 → 344,788 B | Android | 1 | **3.811 s** | 96.91 | 90.47 | 5.872 s |
+| Real app | 676,752 → 344,788 B | macOS | 1 | **3.735 s** | 97.84 | 92.31 | 5.718 s |
+| App + 4 PNGs | 1,987,472 → 1,550,184 B | Android | 5 | **11.749 s** | 138.48 | 131.94 | 13.995 s |
+| App + 4 PNGs | 1,987,472 → 1,550,184 B | macOS | 3 | **16.494 s** | 96.97 | 93.98 | 18.390 s |
 
-Times are medians for repeated runs. The five Android times were 11.956, 11.758, 11.702, 11.714 and 11.749 s. The phone retried the initial connection once in two runs, before BEGIN. The last column includes those retries. The large image was identical across platforms. Both senders used a prepared XZ01 full image over BLE without delta patches or Wi-Fi.
+For repeated runs, each column shows the median. Transfer rate divides compressed bytes by RECEIVE → FINISH time. Effective rate divides the same bytes by BEGIN → READY time. Both use 1,000 bytes per kB and are rounded from the measured milliseconds. **139.03 kB/s** was the highest single-run average during data transfer.
 
-The poster reports two rates for the large Android image. **139.03 kB/s** is the highest single-run average over RECEIVE → FINISH. **131.94 kB/s** is the median over BEGIN → READY. Both rates use compressed bytes and 1,000 bytes per kB.
+The five large-image Android runs took 11.956, 11.758, 11.702, 11.714 and 11.749 s. The phone retried the initial connection once in two runs, before BEGIN. The last column includes those retries. Each platform sent identical prepared XZ01 payloads over BLE without delta patches or Wi-Fi.
 
-The Android test client on a vivo V2301A started at 7.5 ms and the board requested longer connection events in stages. The Mac used 8.75 ms throughout. The receiver accepted only preselected images automatically. The inactive slot was filled with `0xA5` before each run. READY includes decoding, erase, writing, readback, image verification and boot selection. USB verification matched the target bytes and the new slot record in every run. No trial boot was timed or validated in this series.
+The vivo V2301A started at 7.5 ms. For the large image the C3 requested longer connection events in stages. The Mac used 8.75 ms throughout. The receiver automatically accepted only preselected images. The inactive slot was filled with `0xA5` before each run. READY includes decoding, erase, writing, readback, image verification and boot selection. USB verification matched the target image and the new slot record in every run. These tests ended before reboot and did not validate trial boot or rollback.
 
 ### 中文实测说明
 
-同一块 ESP32-C3 Mini，使用 XMC-D Flash 和优化版台架接收程序。当前下载版使用不同的接收程序。上表的 1.99 MB 测试固件由真实应用加入 4 张 PNG 构成，压缩后传输 1.55 MB。安卓和 Mac 都通过纯蓝牙发送预先压缩好的 XZ01 整包，没有使用差分。宣传图中的开发板为示意渲染。
+同一块 ESP32-C3 使用 XMC-D Flash 和优化版台架接收程序。当前下载版使用不同的接收程序。图中是 ESP32-C3 Super Mini 示意渲染。安卓和 Mac 对两种固件分别发送相同的 XZ01 整包，全程只用蓝牙，不使用差分。
 
-安卓 5 次用时为 11.956、11.758、11.702、11.714 和 11.749 秒，中位数 **11.749 秒**。其中两次在 BEGIN 前各重试了一次初连。从首次连接请求算起，中位数为 **13.995 秒**。Mac 3 次的 BEGIN 到 READY 中位数为 **16.494 秒**。另测 676,752 字节真实固件，压缩后传输 344,788 字节，安卓单次用时 **3.811 秒**。
+- **真实固件**从 676,752 字节压缩到 344,788 字节。各测 1 次，安卓 **3.811 秒**，Mac **3.735 秒**。
+- **测试固件**在同一应用中加入 4 张 PNG，从 1,987,472 字节压缩到 1,550,184 字节。安卓 5 次为 11.956、11.758、11.702、11.714 和 11.749 秒，中位数 **11.749 秒**。Mac 3 次的中位数为 **16.494 秒**。
+- **速度口径**按压缩字节数计算，1 kB 为 1,000 字节。传输速度计 RECEIVE 到 FINISH，有效速度计 BEGIN 到 READY。多次测试按列取中位数。图中的 **139.03 kB/s** 为最快一轮的传输均速。
+- **计时范围**包含解压、擦写、回读、镜像校验和选区。安卓大包有两次在 BEGIN 前各重试了一次初连。从首次连接请求算起，5 次的中位数为 **13.995 秒**。
 
-图中两项速度都按安卓大包的压缩字节数计算。**139.03 kB/s** 是 5 次中最高的单轮传输均速，计时从 RECEIVE 到 FINISH。**131.94 kB/s** 是从 BEGIN 到 READY 的全程有效速度中位数。1 kB 按 1,000 字节计算。
-
-每次测试前将备用区预填为 `0xA5`。台架只自动确认预先核准的镜像。READY 包含解压、擦写、回读、镜像校验和选区。9 次均通过 USB 独立复核，未验证首次启动。下方是其他版本的历史测试，计时口径另列。
+每轮先将备用区预填为 `0xA5`。台架只自动确认预先核准的镜像。10 次写入均通过 USB 独立复核。本轮未验证试启动和回滚。下方是其他版本的历史测试，计时口径另列。
 
 ## Test boundary
 
