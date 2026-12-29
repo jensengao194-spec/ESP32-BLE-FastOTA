@@ -54,6 +54,14 @@ RC4 preselects channels on the initial connection and checks the actual connecti
 
 保持默认功率即可使用 BF01。仅在确定硬件和使用环境允许时启用 [TX18](https://github.com/jensengao194-spec/ESP32-BLE-FastOTA/blob/v1.3.0-rc.4/docs/installation.zh-CN.md#bf01-tx18)。记录固件和传输字节数，将预热与首次使用分组。用原固件字节数除以 BEGIN 到 READY 毫秒数报告有效 kB/s，用压缩字节数除以数据段毫秒数报告蓝牙速度。报告平均值、最快单次和总次数。
 
+For an offline XMC-D check, extract the default and TX18 release archives under `clients/desktop/default/` and `clients/desktop/tx18/` in a disposable copy of the source kit. The simulator derives its product from the running image. Do not change product checks to make a different board pass.
+
+离线测试 XMC-D 时，在临时源码包的 `clients/desktop/` 下分别解压为 `default/` 和 `tx18/`，让模拟器从原固件读取板型。模拟速度不能当作实板成绩。
+
+```sh
+(cd clients/desktop && python3 -m fastota --simulate --simulate-base default/ota/fastota_xmcd.bin --bin tx18/ota/fastota_xmcd.bin --yes)
+```
+
 ## 实板操作与验收
 
 - **首次安装**按[有线安装手册](https://github.com/jensengao194-spec/ESP32-BLE-FastOTA/blob/main/docs/installation.zh-CN.md#首次有线安装)核实设备、备份并回读校验。只在明确要求操作该设备时写入。引导程序、分区表与应用须来自同一套 `factory/`。未知安全配置或自定义布局不能直接覆盖。

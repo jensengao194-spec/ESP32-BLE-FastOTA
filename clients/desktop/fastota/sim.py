@@ -9,14 +9,16 @@ from operator import xor
 from .image import Image, decode_xz, digest, inflate, records, require
 
 
-def example(version="1.1"):
+def example(version="1.1", product="fastota_demo"):
     data = bytearray(32)
     data[0:2] = b"\xe9\x01"
     data[12], data[23] = 5, 1
     segment = bytearray(256)
     segment[:4] = b"\x32\x54\xcd\xab"
     segment[16 : 16 + len(version)] = version.encode()
-    segment[48:60] = b"fastota_demo"
+    name = product.encode("ascii")
+    require(0 < len(name) < 32 and product.isprintable(), "Invalid simulated product")
+    segment[48 : 48 + len(name)] = name
     segment += random.Random(42).randbytes(192 * 1024) + bytes(128 * 1024)
     struct.pack_into("<II", data, 24, 0x3C000020, len(segment))
     data.extend(segment)
@@ -35,7 +37,8 @@ class Board:
 
     def __init__(self, delay=0, fast=True, base=None, xz=True, zlib=True):
         self.delay, self.fast, self.xz, self.zlib = delay, fast, xz, zlib
-        self.base = base or example("1.0")
+        self.base = example("1.0") if base is None else base
+        self.product = Image.parse(self.base).product
         self.payload = 243
         self.state = self.total = self.sequence = 0
         self.buffer = bytearray()
@@ -69,7 +72,7 @@ class Board:
             6: b"DP01" + self.base[-32:],
             9: b"FT01\x06\0\x02\x02\xfb\0" if self.fast else b"",
             10: b"DP02",
-            11: b"fastota_demo",
+            11: self.product.encode("ascii"),
             14: b"XZ01" if self.xz else b"",
             15: b"PE01" if self.preerase else b"",
         }[n]
@@ -107,8 +110,10 @@ class Board:
             image = self.decode()
             if self.preview is not None:
                 require(self.preview == struct.pack("<I", len(image)) + image[:112], "Bad PE01")
+            parsed = Image.parse(image)
+            require(parsed.product == self.product, "Simulated product mismatch")
             require(
-                Image.parse(image).sha == self.sha and len(image) <= self.capacity,
+                parsed.sha == self.sha and len(image) <= self.capacity,
                 "Simulated readback failed",
             )
             self.selected = image

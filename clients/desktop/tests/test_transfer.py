@@ -243,6 +243,20 @@ class Transfers(unittest.IsolatedAsyncioTestCase):
         async with connect("SIM-01", True) as port:
             self.assertIsInstance(port, Board)
 
+    async def test_simulator_identifies_receiver_from_running_image(self):
+        base = example("1.0", product="fastota_xmcd")
+        target = Image.parse(example("1.1", product="fastota_xmcd"))
+        board = Board(base=base)
+        self.assertEqual(await board.read(11), b"fastota_xmcd")
+        await self.session(board).run(target, "full")
+        self.assertEqual(board.selected, target.data)
+        for source, other in ((base, TARGET), (BASE, target)):
+            board = Board(base=source)
+            with self.assertRaisesRegex(ValueError, "Product mismatch"):
+                await self.session(board).run(other, "full")
+            self.assertIsNone(board.selected)
+            self.assertFalse(board.commands)
+
     async def test_full_and_legacy(self):
         for fast, mode, code in ((True, "raw", 129), (False, "full", 6)):
             board = Board(fast=fast, xz=fast)
