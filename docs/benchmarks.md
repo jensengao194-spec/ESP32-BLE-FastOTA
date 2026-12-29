@@ -1,10 +1,38 @@
 # How fast is FastOTA?
 
-[Results as CSV](../bench/results) · [Recalculate](../bench/report.py) · [Installation](installation.md)
+[Results as CSV](../bench/results) · [Recalculate earlier results](../bench/report.py) · [Installation](installation.md)
 
 The fastest ESP32-C3 BLE OTA configurations **in our tests** depend on the image, the inactive slot and the peer. A single peak number hides all three. The following is an instrumented, single-board engineering benchmark. It does not establish a world record.
 
+## Android and macOS full updates
+
+**Android completed the 1.99 MB update in under 12 seconds on all five runs.** These results use an optimized lab receiver on one ESP32-C3 Mini with XMC-D flash. The downloadable release uses different firmware. The [poster](images/fastota-esp32-c3-mini.png) pairs a board illustration with [nine hardware measurements](../bench/results/ble-full-android-macos.csv).
+
+| Sender | Full image | Original | XZ01 sent | Runs | BEGIN → READY | First connection request → READY |
+|---|---|---:|---:|---:|---:|---:|
+| Android | App + 4 PNGs | 1,987,472 B | 1,550,184 B | 5 | **11.749 s** | 13.995 s |
+| macOS | App + 4 PNGs | 1,987,472 B | 1,550,184 B | 3 | **16.494 s** | 18.390 s |
+| Android | App | 676,752 B | 344,788 B | 1 | **3.811 s** | 5.872 s |
+
+Times are medians for repeated runs. The five Android times were 11.956, 11.758, 11.702, 11.714 and 11.749 s. The phone retried the initial connection once in two runs, before BEGIN. The last column includes those retries. The large image was identical across platforms. Both senders used a prepared XZ01 full image over BLE without delta patches or Wi-Fi.
+
+The poster reports two rates for the large Android image. **139.03 kB/s** is the highest single-run average over RECEIVE → FINISH. **131.94 kB/s** is the median over BEGIN → READY. Both rates use compressed bytes and 1,000 bytes per kB.
+
+The Android test client on a vivo V2301A started at 7.5 ms and the board requested longer connection events in stages. The Mac used 8.75 ms throughout. The receiver accepted only preselected images automatically. The inactive slot was filled with `0xA5` before each run. READY includes decoding, erase, writing, readback, image verification and boot selection. USB verification matched the target bytes and the new slot record in every run. No trial boot was timed or validated in this series.
+
+### 中文实测说明
+
+同一块 ESP32-C3 Mini，使用 XMC-D Flash 和优化版台架接收程序。当前下载版使用不同的接收程序。上表的 1.99 MB 测试固件由真实应用加入 4 张 PNG 构成，压缩后传输 1.55 MB。安卓和 Mac 都通过纯蓝牙发送预先压缩好的 XZ01 整包，没有使用差分。宣传图中的开发板为示意渲染。
+
+安卓 5 次用时为 11.956、11.758、11.702、11.714 和 11.749 秒，中位数 **11.749 秒**。其中两次在 BEGIN 前各重试了一次初连。从首次连接请求算起，中位数为 **13.995 秒**。Mac 3 次的 BEGIN 到 READY 中位数为 **16.494 秒**。另测 676,752 字节真实固件，压缩后传输 344,788 字节，安卓单次用时 **3.811 秒**。
+
+图中两项速度都按安卓大包的压缩字节数计算。**139.03 kB/s** 是 5 次中最高的单轮传输均速，计时从 RECEIVE 到 FINISH。**131.94 kB/s** 是从 BEGIN 到 READY 的全程有效速度中位数。1 kB 按 1,000 字节计算。
+
+每次测试前将备用区预填为 `0xA5`。台架只自动确认预先核准的镜像。READY 包含解压、擦写、回读、镜像校验和选区。9 次均通过 USB 独立复核，未验证首次启动。下方是其他版本的历史测试，计时口径另列。
+
 ## Test boundary
+
+The following setup applies to the earlier benchmarks below.
 
 A Mac with Apple M4 and macOS 27.2 sent a complete IDF app or its encoded representation to one ESP32-C3 revision 0.4 with 4 MiB flash (JEDEC `46 40 16`). ESP-IDF v6.0.2, 160 MHz CPU, DIO 80 MHz, no Wi-Fi transport. On RV01 the C3 initiated the BLE link. The host still wrote GATT data to the C3. The measured connections used 2M PHY in both directions, Data Length Extension of 251 octets, 8.75 ms connection interval, 64 in-flight FT01 frames and a one-byte sequence number. The ordinary direct connections used 15 ms.
 
